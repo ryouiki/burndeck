@@ -1,0 +1,11 @@
+[package]
+name = "burndeck-collect"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "Provider collectors for burndeck: read-only usage readers, official and unofficial"
+
+[dependencies]
+burndeck-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true

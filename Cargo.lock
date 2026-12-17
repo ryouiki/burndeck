@@ -3,6 +3,24 @@
 version = 4
 
 [[package]]
+name = "burndeck"
+version = "0.1.0"
+dependencies = [
+ "burndeck-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "burndeck-collect"
+version = "0.1.0"
+dependencies = [
+ "burndeck-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "burndeck-core"
 version = "0.1.0"
 dependencies = [
