@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "account": "acct-test",
+  "capturedAt": "2026-12-17T12:00:00.000Z",
+  "writtenAt": "2026-12-17T12:00:00.000Z",
+  "rate_limits": {
+    "five_hour": {
+      "used_percentage": 52,
+      "resets_at": 1797516000,
+      "captured_at": "2026-12-17T12:00:00.000Z"
+    },
+    "seven_day": {
+      "used_percentage": 44,
+      "resets_at": 1797768000,
+      "captured_at": "2026-12-17T12:00:00.000Z"
+    }
+  },
+  "source": {
+    "kind": "claude-code-statusline",
+    "claudeCodeVersion": "2.1.346",
+    "modelId": "claude-opus-5-5"
+  },
+  "sessions": {
+    "0000000001": {
+      "api_ms": 2000,
+      "seen_at": "2026-12-17T12:00:00.000Z"
+    },
+    "0000000002": {
+      "api_ms": 500,
+      "seen_at": "2026-12-17T11:59:00.000Z"
+    }
+  }
+}

@@ -1,0 +1,63 @@
+{
+  "_comment": "Synthetic example for offline parser tests.",
+  "request": {
+    "method": "GET",
+    "url": "https://chatgpt.com/backend-api/wham/usage",
+    "headers": {
+      "Authorization": "Bearer <access-token>",
+      "chatgpt-account-id": "<account-id>",
+      "Accept": "application/json",
+      "User-Agent": "usage-probe/0.0.1 (Windows <os-release>; x86_64)"
+    }
+  },
+  "response": {
+    "user_id": "<user-id>",
+    "account_id": "<account-id>",
+    "email": "<email>",
+    "plan_type": "pro",
+    "rate_limit": {
+      "allowed": true,
+      "limit_reached": false,
+      "primary_window": {
+        "used_percent": 35,
+        "limit_window_seconds": 604800,
+        "reset_after_seconds": 414000,
+        "reset_at": 1797940800
+      },
+      "secondary_window": null
+    },
+    "code_review_rate_limit": null,
+    "additional_rate_limits": null,
+    "model_usage": {
+      "gpt-6-astra": {
+        "available": true,
+        "available_at": null,
+        "credits_would_enable": false
+      }
+    },
+    "credits": {
+      "has_credits": true,
+      "unlimited": false,
+      "overage_limit_reached": false,
+      "balance": "10.00",
+      "approx_local_messages": [
+        100,
+        200
+      ],
+      "approx_cloud_messages": [
+        10,
+        20
+      ]
+    },
+    "spend_control": {
+      "reached": false,
+      "individual_limit": null
+    },
+    "rate_limit_reached_type": null,
+    "promo": null,
+    "rate_limit_reset_credits": {
+      "available_count": 1,
+      "applicable_available_count": 0
+    }
+  }
+}

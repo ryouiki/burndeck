@@ -1,0 +1,61 @@
+{
+  "_comment": "Synthetic examples of normalized output. Debug and account metadata omitted.",
+  "probe.mjs (official)": {
+    "provider": "codex",
+    "source": "official",
+    "method": "codex app-server: account/rateLimits/read",
+    "ok": true,
+    "plan": "pro",
+    "windows": [
+      {
+        "kind": "weekly",
+        "label": "Codex weekly",
+        "windowMinutes": 10080,
+        "usedPercent": 35,
+        "resetsAt": "2026-12-22T12:00:00.000Z",
+        "limitId": "codex"
+      }
+    ],
+    "asOf": "2026-12-17T17:00:00.000Z",
+    "error": null
+  },
+  "probe-rollout.mjs (unofficial, file scrape)": {
+    "provider": "codex",
+    "source": "unofficial",
+    "method": "codex rollout log: last token_count.rate_limits",
+    "ok": true,
+    "plan": "pro",
+    "windows": [
+      {
+        "kind": "weekly",
+        "label": "Codex weekly",
+        "windowMinutes": 10080,
+        "usedPercent": 25,
+        "resetsAt": "2026-12-22T12:00:00.000Z",
+        "limitId": "codex",
+        "rolledOver": false
+      }
+    ],
+    "asOf": "2026-12-16T10:00:00.123Z",
+    "error": null
+  },
+  "probe-wham.mjs (unofficial, endpoint)": {
+    "provider": "codex",
+    "source": "unofficial",
+    "method": "GET chatgpt.com/backend-api/wham/usage",
+    "ok": true,
+    "plan": "pro",
+    "windows": [
+      {
+        "kind": "weekly",
+        "label": "Codex weekly",
+        "windowMinutes": 10080,
+        "usedPercent": 35,
+        "resetsAt": "2026-12-22T12:00:00.000Z",
+        "limitId": "codex"
+      }
+    ],
+    "asOf": "2026-12-17T17:00:00.000Z",
+    "error": null
+  }
+}

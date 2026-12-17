@@ -1,0 +1,48 @@
+{
+  "_note": "Synthetic example for offline parser tests.",
+  "command": "%USERPROFILE%\\.grok\\bin\\grok.exe usage --json",
+  "runs": [
+    {
+      "args": [
+        "usage",
+        "--json"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead."
+    },
+    {
+      "args": [
+        "usage"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead."
+    },
+    {
+      "args": [
+        "usage",
+        "--json"
+      ],
+      "exitCode": 1,
+      "stdout": "",
+      "stderr": "Error: `grok usage` can't show your plan's usage here yet. Run /usage inside grok instead."
+    }
+  ],
+  "helpText": {
+    "grok usage --help": "Usage: grok usage [OPTIONS] [SESSION_ID] [TURN] | [SESSION_ID] Session ID. Omit for your plan's usage limit (needs Grok's background service) | --json  Print the plan's usage limit as JSON"
+  },
+  "expectedSuccessShape_NOT_OBSERVED_HERE": {
+    "_source": "third-party captures of Grok Build 2.0.x quoted by the desk research; never seen on this machine",
+    "status": "ok",
+    "plan": "Premium",
+    "period": "weekly",
+    "usedPercent": 31.25,
+    "resetsAt": "2026-12-20T12:00:00Z",
+    "payAsYouGo": {
+      "mode": "<string>",
+      "usedCents": 0
+    },
+    "partialFailure": null
+  }
+}

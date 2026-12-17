@@ -1,0 +1,227 @@
+{
+  "_comment": "Synthetic example for offline parser tests.",
+  "request_sequence": [
+    {
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "clientInfo": {
+          "name": "usage-probe",
+          "title": null,
+          "version": "0.0.1"
+        },
+        "capabilities": {
+          "experimentalApi": false
+        }
+      }
+    },
+    {
+      "method": "initialized"
+    },
+    {
+      "id": 2,
+      "method": "account/read",
+      "params": {
+        "refreshToken": false
+      }
+    },
+    {
+      "id": 3,
+      "method": "account/rateLimits/read",
+      "params": {
+        "excludeResetCreditDetails": true
+      }
+    }
+  ],
+  "initialize_result": {
+    "userAgent": "usage-probe/0.0.1 (Windows; x86_64)",
+    "codexHome": "<home>\\.codex",
+    "platformFamily": "windows",
+    "platformOs": "windows"
+  },
+  "account_read_result": {
+    "account": {
+      "type": "chatgpt",
+      "email": "<email>",
+      "planType": "pro",
+      "workspaceName": null
+    },
+    "userId": "<user-id>",
+    "requiresOpenaiAuth": true,
+    "workspaceRouting": {
+      "chatgptAccountId": "<account-id>",
+      "backendOrigin": "https://chatgpt.com",
+      "accountRoutingOverride": "NO_CONSTRAINT"
+    }
+  },
+  "rateLimits_read_result__excludeResetCreditDetails_true": {
+    "ordinaryUsageAllowed": true,
+    "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+        "usedPercent": 35,
+        "windowDurationMins": 10080,
+        "resetsAt": 1797940800
+      },
+      "secondary": null,
+      "credits": {
+        "hasCredits": true,
+        "unlimited": false,
+        "balance": "10.00"
+      },
+      "individualLimit": null,
+      "spendControlReached": false,
+      "planType": "pro",
+      "rateLimitReachedType": null
+    },
+    "rateLimitsByLimitId": {
+      "codex": {
+        "limitId": "codex",
+        "limitName": null,
+        "normalModelSlug": null,
+        "primary": {
+          "usedPercent": 35,
+          "windowDurationMins": 10080,
+          "resetsAt": 1797940800
+        },
+        "secondary": null,
+        "credits": {
+          "hasCredits": true,
+          "unlimited": false,
+          "balance": "10.00"
+        },
+        "individualLimit": null,
+        "spendControlReached": false,
+        "planType": "pro",
+        "rateLimitReachedType": null
+      }
+    },
+    "rateLimitResetCredits": {
+      "availableCount": 1,
+      "credits": null
+    },
+    "accountId": "<account-id>",
+    "rateLimitUpsell": null
+  },
+  "rateLimits_read_result__params_empty_object": {
+    "ordinaryUsageAllowed": true,
+    "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "normalModelSlug": null,
+      "primary": {
+        "usedPercent": 35,
+        "windowDurationMins": 10080,
+        "resetsAt": 1797940800
+      },
+      "secondary": null,
+      "credits": {
+        "hasCredits": true,
+        "unlimited": false,
+        "balance": "10.00"
+      },
+      "individualLimit": null,
+      "spendControlReached": false,
+      "planType": "pro",
+      "rateLimitReachedType": null
+    },
+    "rateLimitsByLimitId": {
+      "codex": {
+        "limitId": "codex",
+        "limitName": null,
+        "normalModelSlug": null,
+        "primary": {
+          "usedPercent": 35,
+          "windowDurationMins": 10080,
+          "resetsAt": 1797940800
+        },
+        "secondary": null,
+        "credits": {
+          "hasCredits": true,
+          "unlimited": false,
+          "balance": "10.00"
+        },
+        "individualLimit": null,
+        "spendControlReached": false,
+        "planType": "pro",
+        "rateLimitReachedType": null
+      }
+    },
+    "rateLimitResetCredits": {
+      "availableCount": 1,
+      "credits": [
+        {
+          "id": "<id>",
+          "resetType": "codexRateLimits",
+          "status": "available",
+          "grantedAt": 1795564800,
+          "expiresAt": 1798156800,
+          "title": "Full reset",
+          "description": "Thanks for using Codex! You've been granted one free rate limit reset."
+        }
+      ]
+    },
+    "accountId": "<account-id>",
+    "rateLimitUpsell": null
+  },
+  "unprompted_notifications_after_initialize": [
+    {
+      "atMs": 100,
+      "method": "configWarning",
+      "params": {
+        "summary": "Unknown example configuration setting.",
+        "details": null
+      }
+    },
+    {
+      "atMs": 100,
+      "method": "remoteControl/status/changed",
+      "params": {
+        "status": "disabled",
+        "serverName": "<host>",
+        "installationId": "<uuid>",
+        "environmentId": null
+      }
+    },
+    {
+      "atMs": 100,
+      "method": "skills/changed",
+      "params": {}
+    },
+    {
+      "atMs": 100,
+      "method": "account/updated",
+      "params": {
+        "authMode": "chatgpt",
+        "planType": "pro",
+        "reason": "workspaceRoutingReady"
+      }
+    }
+  ],
+  "signed_out_case__empty_CODEX_HOME": {
+    "account_read_result": {
+      "account": null,
+      "userId": null,
+      "requiresOpenaiAuth": true,
+      "workspaceRouting": null
+    },
+    "rateLimits_read_error": {
+      "code": -32600,
+      "message": "codex account authentication required to read rate limits"
+    },
+    "notifications": [
+      {
+        "atMs": 100,
+        "method": "remoteControl/status/changed",
+        "params": {
+          "status": "disabled",
+          "serverName": "<host>",
+          "installationId": "<uuid>",
+          "environmentId": null
+        }
+      }
+    ]
+  }
+}

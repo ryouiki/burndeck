@@ -1,0 +1,35 @@
+{
+  "_note": "Synthetic example for offline parser tests.",
+  "request": {
+    "method": "GET",
+    "url": "https://api.anthropic.com/api/oauth/usage",
+    "headers": {
+      "Authorization": "Bearer <access-token>",
+      "anthropic-beta": "oauth-2025-04-20",
+      "Accept": "application/json",
+      "User-Agent": "claude-code/2.1.346"
+    }
+  },
+  "status": 401,
+  "headers": {
+    "cache-control": "no-store",
+    "cf-cache-status": "DYNAMIC",
+    "cf-ray": "<redacted>",
+    "connection": "<redacted>",
+    "content-length": "133",
+    "content-security-policy": "<redacted>",
+    "content-type": "application/json",
+    "request-id": "<redacted>",
+    "server": "cloudflare",
+    "x-robots-tag": "none",
+    "x-should-retry": "false"
+  },
+  "body": {
+    "type": "error",
+    "error": {
+      "type": "authentication_error",
+      "message": "Invalid bearer token"
+    },
+    "request_id": "<request-id>"
+  }
+}

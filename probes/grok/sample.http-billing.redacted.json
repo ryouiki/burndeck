@@ -1,0 +1,65 @@
+{
+  "_note": "Synthetic example for offline parser tests.",
+  "request": {
+    "method": "GET",
+    "url": "https://cli-chat-proxy.grok.com/v1/billing?format=credits",
+    "headers": {
+      "authorization": "Bearer <access-token>",
+      "x-xai-token-auth": "xai-grok-cli",
+      "accept": "application/json",
+      "user-agent": "burndeck-probe/0.1"
+    }
+  },
+  "response": {
+    "status": 200,
+    "headers": {
+      "content-type": "application/json"
+    },
+    "allHeaderNames": [
+      "alt-svc",
+      "cf-cache-status",
+      "cf-ray",
+      "connection",
+      "content-encoding",
+      "content-type",
+      "date",
+      "server",
+      "set-cookie",
+      "speculation-rules",
+      "strict-transport-security",
+      "transfer-encoding",
+      "vary"
+    ],
+    "body": {
+      "config": {
+        "currentPeriod": {
+          "type": "USAGE_PERIOD_TYPE_WEEKLY",
+          "start": "2026-12-14T08:00:00.123456+00:00",
+          "end": "2026-12-21T08:00:00.123456+00:00"
+        },
+        "creditUsagePercent": 25,
+        "onDemandCap": {
+          "val": 0
+        },
+        "onDemandUsed": {
+          "val": 0
+        },
+        "productUsage": [
+          {
+            "product": "GrokBuild",
+            "usagePercent": 25
+          },
+          {
+            "product": "GrokChat"
+          }
+        ],
+        "isUnifiedBillingUser": true,
+        "prepaidBalance": {
+          "val": 0
+        },
+        "billingPeriodStart": "2026-12-14T08:00:00.123456+00:00",
+        "billingPeriodEnd": "2026-12-21T08:00:00.123456+00:00"
+      }
+    }
+  }
+}

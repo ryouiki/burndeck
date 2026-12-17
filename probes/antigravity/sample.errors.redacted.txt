@@ -1,0 +1,21 @@
+# Synthetic CLI messages for offline error parsing tests.
+# Note: in --json mode errors are NOT JSON. stdout is empty, the message is plain text on stderr, exit code 1.
+
+## agy login --status            (signed in, online)                exit 0, stdout
+Signed in as <email> (Google OAuth).
+
+## agy login --status            (signed in, network unreachable)   exit 1, stderr
+Error: could not verify saved credentials: Post "https://oauth2.googleapis.com/token": proxyconnect tcp: dial tcp 127.0.0.1:9: connectex: No connection could be made because the target machine actively refused it.
+
+## agy usage --json              (signed in, network unreachable)   exit 1, stdout empty, stderr
+Error: retrieving quota summary: failed to retrieve user quota summary: failed to get load code assist response: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:loadCodeAssist": proxyconnect tcp: dial tcp 127.0.0.1:9: connectex: No connection could be made because the target machine actively refused it.
+
+## agy usage                     (text mode, signed in, online)     exit 0, stdout, tab-separated
+Gemini Models	Weekly Limit Remaining	100%	2026-12-24T12:00:15Z
+Gemini Models	Five Hour Limit Remaining	100%	2026-12-17T17:00:15Z
+Claude and GPT models	Weekly Limit Remaining	100%
+Claude and GPT models	Five Hour Limit Remaining	100%
+
+## Message templates present as static strings inside agy.EXE, listed only as parsing hints:
+##   not signed in; run `agy login` to sign in first
+##   You are not logged into Antigravity.

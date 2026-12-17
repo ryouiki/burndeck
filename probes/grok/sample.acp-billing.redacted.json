@@ -1,0 +1,126 @@
+{
+  "_note": "Synthetic example for offline parser tests.",
+  "transport": "spawn `%USERPROFILE%\\.grok\\bin\\grok.exe agent stdio`, newline-delimited JSON-RPC 2.0 on stdin/stdout",
+  "initialize": {
+    "request": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "method": "initialize",
+      "params": {
+        "protocolVersion": 1,
+        "clientCapabilities": {
+          "fs": {
+            "readTextFile": false,
+            "writeTextFile": false
+          },
+          "terminal": false
+        },
+        "clientInfo": {
+          "name": "burndeck-probe",
+          "version": "0.0.1"
+        }
+      }
+    },
+    "reply": {
+      "jsonrpc": "2.0",
+      "id": 1,
+      "result": {
+        "protocolVersion": 1,
+        "agentCapabilities": {
+          "loadSession": true,
+          "promptCapabilities": {
+            "image": true,
+            "audio": false,
+            "embeddedContext": true
+          },
+          "mcpCapabilities": {
+            "http": true,
+            "sse": true
+          },
+          "sessionCapabilities": {
+            "list": {},
+            "resume": {},
+            "close": {}
+          },
+          "auth": {},
+          "_meta": {
+            "x.ai/fs_notify": true,
+            "x.ai/hooks": "<trimmed>",
+            "x.ai/capabilities": "<trimmed>"
+          }
+        },
+        "authMethods": [
+          {
+            "id": "cached_token",
+            "name": "cached_token",
+            "description": "Cached token from ~/.grok/auth.json"
+          },
+          {
+            "id": "grok.com",
+            "name": "Grok",
+            "description": "Sign in with Grok"
+          }
+        ],
+        "_meta": {
+          "currentWorkingDirectory": "<cwd>",
+          "agentVersion": "1.0.112",
+          "agentId": "<uuid>",
+          "agentInstanceId": "<uuid>",
+          "hostname": "<hostname>",
+          "metadata": null,
+          "grokShell": true,
+          "defaultAuthMethodId": "cached_token",
+          "x.ai/mcp/sdk": true,
+          "x.ai/pluginDirs": true,
+          "modelState": {
+            "currentModelId": "grok-4.7",
+            "availableModels": "<trimmed: 4 models>"
+          },
+          "mcpServers": [],
+          "mcpApps": false,
+          "availableCommands": "<trimmed: 7 commands, none about usage/billing>",
+          "cancelRewind": true,
+          "sessionRecap": true,
+          "feedbackTraceOffer": false,
+          "voiceMode": true
+        }
+      }
+    },
+    "notificationsSeen": [
+      "_x.ai/mcp/servers_updated"
+    ]
+  },
+  "request": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "method": "_x.ai/billing",
+    "params": {}
+  },
+  "reply": {
+    "jsonrpc": "2.0",
+    "id": 2,
+    "result": {
+      "config": {
+        "creditUsagePercent": 25,
+        "currentPeriod": {
+          "type": "USAGE_PERIOD_TYPE_WEEKLY",
+          "start": "2026-12-14T08:00:00.123456+00:00",
+          "end": "2026-12-21T08:00:00.123456+00:00"
+        },
+        "onDemandCap": {
+          "val": 0
+        },
+        "onDemandUsed": {
+          "val": 0
+        },
+        "prepaidBalance": {
+          "val": 0
+        },
+        "isUnifiedBillingUser": true,
+        "billingPeriodStart": "2026-12-14T08:00:00.123456+00:00",
+        "billingPeriodEnd": "2026-12-21T08:00:00.123456+00:00"
+      },
+      "subscription_tier": "SuperGrok"
+    }
+  }
+}

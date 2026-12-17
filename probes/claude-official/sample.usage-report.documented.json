@@ -1,0 +1,32 @@
+{
+  "_note": "NOT a live capture. Shape of the assistant event that `claude -p \"/usage\" --output-format stream-json --verbose` is documented to emit for a claude.ai subscription login (Agent SDK reference: SDKAssistantMessage.usage_report / SDKUsageReport, 'experimental'). Values are illustrative. The surrounding event envelope (local_command_run, message.model \"<synthetic>\" ...) is copied from the real logged-out capture in sample.usage-headless.loggedout.redacted.json. The logged-in run was blocked on this machine, see NOTES.md.",
+  "_observed": false,
+  "type": "assistant",
+  "message": {
+    "model": "<synthetic>",
+    "role": "assistant",
+    "content": [ { "type": "text", "text": "<the /usage text report>" } ]
+  },
+  "parent_tool_use_id": null,
+  "session_id": "<uuid>",
+  "uuid": "<uuid>",
+  "local_command_run": { "command": "usage", "args": "" },
+  "usage_report": {
+    "session": {
+      "total_cost_usd": 0,
+      "total_api_duration_ms": 0,
+      "total_duration_ms": 0,
+      "total_lines_added": 0,
+      "total_lines_removed": 0,
+      "model_usage": {}
+    },
+    "rate_limits": {
+      "limits": [
+        { "kind": "session", "group": "session", "percent": 23, "resets_at": "2026-12-18T03:00:00Z", "scope": null, "severity": "normal", "is_active": true },
+        { "kind": "weekly_all", "group": "weekly", "percent": 41, "resets_at": "2026-12-22T09:00:00Z", "scope": null, "severity": "normal", "is_active": false },
+        { "kind": "weekly_scoped", "group": "weekly", "percent": 12, "resets_at": "2026-12-22T09:00:00Z", "scope": { "model": { "display_name": "<model family>" }, "surface": null }, "severity": "normal", "is_active": false }
+      ],
+      "extra_usage": { "is_enabled": false, "monthly_limit": null, "used_credits": null, "utilization": null, "currency": "USD" }
+    }
+  }
+}
