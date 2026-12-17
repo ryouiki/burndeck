@@ -1,0 +1,70 @@
+<h2 class="sr-only">시안 A. 트레이 아이콘을 누르면 열리는 플라이아웃으로, 맨 위에 지금 쓸 계정 카드가 있고 아래에 제공사별 일곱 계정의 주간 사용량 막대가 있습니다.</h2>
+<style>
+.w{background:var(--bg-neutral);border-radius:12px;padding:20px;display:flex;flex-direction:column;align-items:flex-end;gap:10px}
+.fly{width:410px;max-width:100%;background:var(--surface-2);border:0.5px solid var(--border);border-radius:12px;padding:12px 14px;box-sizing:border-box;font-size:12px;line-height:1.45;color:var(--text-primary)}
+.c{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 3px;box-sizing:border-box;border-radius:6px;font-size:11px;font-weight:500;flex:none}
+.cl{background:#F5C4B3;color:#712B13}.cx{background:#9FE1CB;color:#085041}.gm{background:#B5D4F4;color:#0C447C}.gk{background:#CECBF6;color:#3C3489}
+.bar{position:relative;height:8px;border-radius:4px;background:var(--bg-neutral);margin:5px 0 3px}
+.u,.g,.s,.t{position:absolute;top:0;height:8px}
+.u{left:0;background:var(--text-primary);border-radius:4px 0 0 4px}
+.g{background:#EF9F27}
+.s{left:0;background:var(--text-muted);border-radius:4px 0 0 4px}
+.t{top:-3px;height:14px;width:2px;background:var(--text-primary);outline:1.5px solid var(--surface-2)}
+.r{display:flex;gap:8px;padding:7px 0;border-top:0.5px solid var(--border)}
+.r>div{flex:1;min-width:0}
+.l{display:flex;justify-content:space-between;gap:8px}
+.m{color:var(--text-secondary);font-size:11px}
+.h{font-size:11px;color:var(--text-muted);padding:8px 0 4px}
+.wa{color:var(--text-warning)}
+</style>
+<div class="w">
+<div class="fly">
+<div class="l" style="align-items:center;margin-bottom:10px"><span style="font-size:14px;font-weight:500">소진 현황</span><span class="m">3분 전 갱신 &nbsp;<i class="ti ti-refresh" aria-hidden="true"></i> <i class="ti ti-pin" aria-hidden="true"></i> <i class="ti ti-settings" aria-hidden="true"></i></span></div>
+<div style="border:0.5px solid var(--border-strong);border-radius:8px;padding:10px 12px">
+<div class="l"><span class="m">지금 쓸 계정</span><span class="m">필요 속도 2.3%/시간</span></div>
+<div style="display:flex;align-items:center;gap:8px;margin:6px 0 2px"><span class="c cl">B</span><span style="font-size:16px;font-weight:500">Claude B</span><span style="margin-left:auto;font-size:16px;font-weight:500">62% 남음</span></div>
+<div class="m">금 18:00 리셋 · 1일 3시간 남음 · <span class="wa">이대로면 55% 남김</span></div>
+<div style="display:flex;align-items:center;gap:6px;margin-top:8px"><button style="font-size:12px;height:28px">Claude B 열기</button><span class="m" style="margin-left:auto">다음</span><span class="c gk">K</span><span class="c gm">P</span><span class="c cl">A</span></div>
+</div>
+<div class="m" style="padding:8px 0 0"><span class="wa">남김 위험 3</span> · 여유 2 · 확인 필요 2</div>
+<div class="h">Claude · 3개 계정</div>
+<div class="r"><span class="c cl">A</span><div>
+<div class="l"><span><span style="font-weight:500">Claude A</span> <span class="m">Max 20x · 방금</span></span><span>84% · 1일 18시간</span></div>
+<div class="bar"><span class="u" style="width:84%"></span><span class="t" style="left:75%"></span></div>
+<div class="l m"><span>5시간 창 71%</span><span>금 15시쯤 소진</span></div></div></div>
+<div class="r"><span class="c cl">B</span><div>
+<div class="l"><span><span style="font-weight:500">Claude B</span> <span class="m">Max 5x · 6분 전</span></span><span>38% · 1일 3시간</span></div>
+<div class="bar"><span class="u" style="width:38%"></span><span class="g" style="left:38%;width:46%"></span><span class="t" style="left:84%"></span></div>
+<div class="l m"><span>5시간 창 미시작</span><span class="wa">이대로면 55% 남김</span></div></div></div>
+<div class="r"><span class="c cl">C</span><div>
+<div class="l"><span><span style="font-weight:500">Claude C</span> <span class="m">Pro · 9시간 전 값</span></span><span class="m">~24% · 3일 19시간</span></div>
+<div class="bar"><span class="s" style="width:24%"></span><span class="t" style="left:45%"></span></div>
+<div class="l m"><span><i class="ti ti-clock" aria-hidden="true"></i> 토큰 만료 · CLI 실행 필요</span><span>갱신 필요</span></div></div></div>
+<div class="h">Codex · 1개 계정</div>
+<div class="r"><span class="c cx">X</span><div>
+<div class="l"><span><span style="font-weight:500">Codex</span> <span class="m">Plus · 방금</span></span><span>57% · 4일 17시간</span></div>
+<div class="bar"><span class="u" style="width:57%"></span><span class="t" style="left:32%"></span></div>
+<div class="l m"><span><i class="ti ti-lock" aria-hidden="true"></i> 5시간 창 한도 · 15:05 재개</span><span>토요일쯤 소진</span></div></div></div>
+<div class="h">Gemini · 2개 계정</div>
+<div class="r"><span class="c gm">P</span><div>
+<div class="l"><span><span style="font-weight:500">Gemini 개인</span> <span class="m">AI Pro · 12분 전</span></span><span>47% · 3일 6시간</span></div>
+<div class="bar"><span class="u" style="width:47%"></span><span class="g" style="left:47%;width:6%"></span><span class="t" style="left:53%"></span></div>
+<div class="l m"><span>5시간 창 18%</span><span class="wa">이대로면 11% 남김</span></div></div></div>
+<div class="r"><span class="c gm">E</span><div>
+<div class="l"><span><span style="font-weight:500">Gemini 엔터프라이즈</span> <span class="m">수동</span></span><span class="m">?</span></div>
+<div class="bar" style="background:transparent;border:1px dashed var(--border-strong);box-sizing:border-box"></div>
+<div class="l m"><span>자동 조회 불가</span><span>미확인</span></div></div></div>
+<div class="h">Grok · 1개 계정</div>
+<div class="r"><span class="c gk">K</span><div>
+<div class="l"><span><span style="font-weight:500">Grok</span> <span class="m">SuperGrok · 9분 전</span></span><span>9% · 3일 18시간</span></div>
+<div class="bar"><span class="u" style="width:9%"></span><span class="g" style="left:9%;width:37%"></span><span class="t" style="left:46%"></span></div>
+<div class="l m"><span>주간 통합 풀</span><span class="wa">이대로면 80% 남김</span></div></div></div>
+<div class="m" style="border-top:0.5px solid var(--border);padding-top:8px;display:flex;gap:12px;align-items:center"><span><span style="display:inline-block;width:14px;height:6px;background:var(--text-primary);border-radius:2px"></span> 사용</span><span><span style="display:inline-block;width:14px;height:6px;background:#EF9F27;border-radius:2px"></span> 뒤처진 만큼</span><span><span style="display:inline-block;width:2px;height:10px;background:var(--text-primary);vertical-align:-1px"></span> 지금 시점</span></div>
+</div>
+<div style="display:flex;align-items:center;gap:12px;background:var(--surface-2);border:0.5px solid var(--border);border-radius:8px;padding:6px 14px;font-size:12px;color:var(--text-secondary)">
+<span style="font-size:11px;color:var(--text-muted)">트레이</span>
+<i class="ti ti-chevron-up" aria-hidden="true"></i>
+<span style="display:inline-flex;flex-direction:column;gap:2px;align-items:center"><span class="c cl" style="min-width:20px;height:15px">B</span><span style="width:20px;height:3px;background:var(--bg-neutral);border-radius:2px;position:relative;display:block"><span style="position:absolute;left:0;top:0;height:3px;width:38%;background:#EF9F27;border-radius:2px"></span></span></span>
+<i class="ti ti-wifi" aria-hidden="true"></i><i class="ti ti-volume" aria-hidden="true"></i><span>목 14:20</span>
+</div>
+</div>

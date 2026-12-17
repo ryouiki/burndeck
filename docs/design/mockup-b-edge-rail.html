@@ -1,0 +1,68 @@
+<h2 class="sr-only">시안 B. 항상 위에 떠 있는 얇은 레일로, 계정마다 사용량과 경과 시간을 함께 보여 주는 링이 하나씩 있고, 마우스를 올리거나 누르면 상세 카드와 소진 순서가 펼쳐집니다.</h2>
+<style>
+.w{background:var(--bg-neutral);border-radius:12px;padding:20px 14px;font-size:12px;line-height:1.45;color:var(--text-primary)}
+.rail{display:flex;align-items:center;gap:4px;background:var(--surface-2);border:0.5px solid var(--border);border-radius:16px;padding:8px 10px}
+.rc{position:relative;width:56px;display:flex;flex-direction:column;align-items:center;flex:none}
+.cp{font-size:11px;color:var(--text-secondary);white-space:nowrap}
+.bd{position:absolute;top:-4px;right:4px;width:15px;height:15px;border-radius:50%;background:#EF9F27;color:#412402;font-size:11px;font-weight:500;display:flex;align-items:center;justify-content:center}
+.sep{width:0.5px;height:44px;background:var(--border-strong);flex:none}
+.card{background:var(--surface-2);border:0.5px solid var(--border);border-radius:12px;padding:10px 12px}
+.c{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 3px;box-sizing:border-box;border-radius:6px;font-size:11px;font-weight:500;flex:none}
+.cl{background:#F5C4B3;color:#712B13}.cx{background:#9FE1CB;color:#085041}.gm{background:#B5D4F4;color:#0C447C}.gk{background:#CECBF6;color:#3C3489}
+.bar{position:relative;height:8px;border-radius:4px;background:var(--bg-neutral);margin:4px 0}
+.u,.g,.t{position:absolute;top:0;height:8px}
+.u{left:0;background:var(--text-primary);border-radius:4px 0 0 4px}.g{background:#EF9F27}
+.t{top:-3px;height:14px;width:2px;background:var(--text-primary);outline:1.5px solid var(--surface-2)}
+.m{color:var(--text-secondary);font-size:11px}.wa{color:var(--text-warning)}
+.l{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.q{display:flex;align-items:center;gap:8px;padding:6px 0;border-top:0.5px solid var(--border)}
+svg circle{fill:none;stroke-width:4}
+.tr{stroke:var(--border-strong)}.us{stroke:var(--text-primary)}.ga{stroke:#EF9F27}.st{stroke:var(--text-muted)}
+.tk{stroke:var(--text-primary);stroke-width:2}
+.tx{font-size:11px;font-weight:500;text-anchor:middle}
+</style>
+<div class="w">
+<div class="rail">
+<div style="border:0.5px solid var(--border-strong);border-radius:12px;padding:5px 10px;flex:none;margin-right:4px">
+<div class="m">지금</div>
+<div style="display:flex;align-items:center;gap:6px"><span class="c cl">B</span><span style="font-weight:500;font-size:13px">Claude B</span></div>
+<div class="m">62% 남음 · 1일 3시간</div>
+</div>
+<div class="rc"><svg width="40" height="40" viewBox="0 0 40 40"><circle class="tr" cx="20" cy="20" r="15"/><circle class="us" cx="20" cy="20" r="15" stroke-dasharray="79.2 94.25" transform="rotate(-90 20 20)"/><line class="tk" x1="20" y1="1" x2="20" y2="9" transform="rotate(270 20 20)"/><circle cx="20" cy="20" r="9.5" style="fill:#F5C4B3;stroke:none"/><text class="tx" x="20" y="24" style="fill:#712B13">A</text></svg><span class="cp">1일 18시간</span></div>
+<div class="rc"><span class="bd">1</span><svg width="40" height="40" viewBox="0 0 40 40"><circle class="tr" cx="20" cy="20" r="15"/><circle class="us" cx="20" cy="20" r="15" stroke-dasharray="35.8 94.25" transform="rotate(-90 20 20)"/><circle class="ga" cx="20" cy="20" r="15" stroke-dasharray="43.4 94.25" stroke-dashoffset="-35.8" transform="rotate(-90 20 20)"/><line class="tk" x1="20" y1="1" x2="20" y2="9" transform="rotate(302 20 20)"/><circle cx="20" cy="20" r="9.5" style="fill:#F5C4B3;stroke:none"/><text class="tx" x="20" y="24" style="fill:#712B13">B</text></svg><span class="cp">1일 3시간</span></div>
+<div class="rc"><svg width="40" height="40" viewBox="0 0 40 40"><circle class="tr" cx="20" cy="20" r="15"/><circle class="st" cx="20" cy="20" r="15" stroke-dasharray="22.6 94.25" transform="rotate(-90 20 20)"/><line class="tk" x1="20" y1="1" x2="20" y2="9" transform="rotate(162 20 20)"/><circle cx="20" cy="20" r="9.5" style="fill:#F5C4B3;stroke:none"/><text class="tx" x="20" y="24" style="fill:#712B13">C</text></svg><span class="cp"><i class="ti ti-clock" aria-hidden="true"></i> 9시간 전</span></div>
+<div class="sep"></div>
+<div class="rc"><svg width="40" height="40" viewBox="0 0 40 40"><circle class="tr" cx="20" cy="20" r="15"/><circle class="us" cx="20" cy="20" r="15" stroke-dasharray="53.7 94.25" transform="rotate(-90 20 20)"/><line class="tk" x1="20" y1="1" x2="20" y2="9" transform="rotate(115 20 20)"/><circle cx="20" cy="20" r="9.5" style="fill:#9FE1CB;stroke:none"/><text class="tx" x="20" y="24" style="fill:#085041">X</text></svg><span class="cp"><i class="ti ti-lock" aria-hidden="true"></i> 45분</span></div>
+<div class="sep"></div>
+<div class="rc"><span class="bd">3</span><svg width="40" height="40" viewBox="0 0 40 40"><circle class="tr" cx="20" cy="20" r="15"/><circle class="us" cx="20" cy="20" r="15" stroke-dasharray="44.3 94.25" transform="rotate(-90 20 20)"/><circle class="ga" cx="20" cy="20" r="15" stroke-dasharray="5.7 94.25" stroke-dashoffset="-44.3" transform="rotate(-90 20 20)"/><line class="tk" x1="20" y1="1" x2="20" y2="9" transform="rotate(191 20 20)"/><circle cx="20" cy="20" r="9.5" style="fill:#B5D4F4;stroke:none"/><text class="tx" x="20" y="24" style="fill:#0C447C">P</text></svg><span class="cp">3일 6시간</span></div>
+<div class="rc"><svg width="40" height="40" viewBox="0 0 40 40"><circle class="tr" cx="20" cy="20" r="15" stroke-dasharray="2 4"/><circle cx="20" cy="20" r="9.5" style="fill:#B5D4F4;stroke:none"/><text class="tx" x="20" y="24" style="fill:#0C447C">E</text></svg><span class="cp">? 수동</span></div>
+<div class="sep"></div>
+<div class="rc"><span class="bd">2</span><svg width="40" height="40" viewBox="0 0 40 40"><circle class="tr" cx="20" cy="20" r="15"/><circle class="us" cx="20" cy="20" r="15" stroke-dasharray="8.5 94.25" transform="rotate(-90 20 20)"/><circle class="ga" cx="20" cy="20" r="15" stroke-dasharray="34.9 94.25" stroke-dashoffset="-8.5" transform="rotate(-90 20 20)"/><line class="tk" x1="20" y1="1" x2="20" y2="9" transform="rotate(166 20 20)"/><circle cx="20" cy="20" r="9.5" style="fill:#CECBF6;stroke:none"/><text class="tx" x="20" y="24" style="fill:#3C3489">K</text></svg><span class="cp">3일 18시간</span></div>
+</div>
+<div style="display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;margin-top:12px">
+<div>
+<div class="m" style="margin:0 0 4px 4px">링에 마우스를 올리면</div>
+<div class="card">
+<div class="l"><span style="display:flex;align-items:center;gap:6px"><span class="c cl">B</span><span style="font-weight:500">Claude B</span> <span class="m">Max 5x</span></span><span class="m">6분 전</span></div>
+<div class="l" style="margin-top:8px"><span class="m">주간</span><span>38% 사용</span></div>
+<div class="bar"><span class="u" style="width:38%"></span><span class="g" style="left:38%;width:46%"></span><span class="t" style="left:84%"></span></div>
+<div class="m">금 18:00 리셋 · 1일 3시간</div>
+<div class="l" style="margin-top:6px"><span class="m">5시간 창</span><span>미시작</span></div>
+<div class="bar"></div>
+<div class="wa" style="margin:6px 0 8px">이 속도면 리셋 때 55%가 버려져요</div>
+<div style="display:flex;gap:6px"><button style="font-size:12px;height:28px">Claude B 열기</button><button style="font-size:12px;height:28px">새로고침</button></div>
+</div>
+</div>
+<div>
+<div class="m" style="margin:0 0 4px 4px">레일을 누르면</div>
+<div class="card">
+<div style="font-weight:500;margin-bottom:6px">지금 태울 순서</div>
+<div class="q" style="border-top:0"><span class="bd" style="position:static">1</span><span class="c cl">B</span><span style="flex:1">Claude B</span><span class="m wa">55% 버려질 예정</span></div>
+<div class="q"><span class="bd" style="position:static">2</span><span class="c gk">K</span><span style="flex:1">Grok</span><span class="m wa">80% · 급하진 않음</span></div>
+<div class="q"><span class="bd" style="position:static">3</span><span class="c gm">P</span><span style="flex:1">Gemini 개인</span><span class="m wa">11%</span></div>
+<div class="q m" style="display:block">제외: Codex 45분 뒤 풀림 · Claude A 순항 · Claude C 9시간 전 값 · 엔터프라이즈 수동</div>
+<div class="l m" style="border-top:0.5px solid var(--border);padding-top:6px"><span>다음 갱신 14:26</span><span><i class="ti ti-refresh" aria-hidden="true"></i> <i class="ti ti-pin" aria-hidden="true"></i> <i class="ti ti-ghost" aria-hidden="true"></i> <i class="ti ti-settings" aria-hidden="true"></i></span></div>
+</div>
+</div>
+</div>
+</div>

@@ -1,0 +1,23 @@
+# build output
+target/
+bin/
+obj/
+dist/
+node_modules/
+*.exe
+*.pdb
+
+# local state and anything that may hold account data
+*.local.json
+*.raw.json
+raw/
+.env
+.env.*
+snapshots/
+logs/
+
+# editors / OS
+.vs/
+.vscode/
+.idea/
+Thumbs.db

@@ -1,0 +1,49 @@
+<h2 class="sr-only">시안 C. 계정이 아니라 리셋 시각을 기준으로 정렬한 전광판으로, 맨 위에 지금 쓸 계정, 가운데에 다가오는 리셋 타임라인, 아래에 리셋이 가까운 순서의 계정 목록이 있습니다.</h2>
+<style>
+.w{background:var(--bg-neutral);border-radius:12px;padding:20px;display:flex;justify-content:center}
+.bd{width:440px;max-width:100%;background:var(--surface-2);border:0.5px solid var(--border);border-radius:12px;padding:12px 14px;box-sizing:border-box;font-size:12px;line-height:1.45;color:var(--text-primary)}
+.c{display:inline-flex;align-items:center;justify-content:center;min-width:22px;height:22px;padding:0 3px;box-sizing:border-box;border-radius:6px;font-size:11px;font-weight:500;flex:none}
+.cl{background:#F5C4B3;color:#712B13}.cx{background:#9FE1CB;color:#085041}.gm{background:#B5D4F4;color:#0C447C}.gk{background:#CECBF6;color:#3C3489}
+.bar{position:relative;height:8px;border-radius:4px;background:var(--bg-neutral);margin:5px 0 0}
+.u,.g,.s,.t{position:absolute;top:0;height:8px}
+.u{left:0;background:var(--text-primary);border-radius:4px 0 0 4px}.g{background:#EF9F27}
+.s{left:0;background:var(--text-muted);border-radius:4px 0 0 4px}
+.t{top:-3px;height:14px;width:2px;background:var(--text-primary);outline:1.5px solid var(--surface-2)}
+.r{display:grid;grid-template-columns:74px minmax(0,1fr) 78px;gap:10px;padding:7px 0;border-top:0.5px solid var(--border);align-items:center}
+.l{display:flex;justify-content:space-between;gap:8px;align-items:center}
+.m{color:var(--text-secondary);font-size:11px}.wa{color:var(--text-warning)}
+.p{display:inline-block;font-size:11px;padding:1px 7px;border-radius:8px;background:var(--bg-neutral);color:var(--text-secondary)}
+.pw{background:var(--bg-warning);color:var(--text-warning)}
+.tl{position:relative;height:104px;margin:10px 4px 0}
+.lp{position:absolute;bottom:22px;display:flex;flex-direction:column;align-items:center;transform:translateX(-50%)}
+.sm{width:2px;background:var(--text-muted)}.sw{background:#EF9F27}
+.ax{position:absolute;bottom:0;font-size:11px;color:var(--text-muted);transform:translateX(-50%)}
+</style>
+<div class="w"><div class="bd">
+<div class="l" style="margin-bottom:10px"><span style="font-size:14px;font-weight:500">소진 전광판 <span class="m">목 14:20</span></span><span class="m">리셋순 &nbsp;<i class="ti ti-pin" aria-hidden="true"></i> <i class="ti ti-settings" aria-hidden="true"></i></span></div>
+<div style="border:0.5px solid var(--border-strong);border-radius:8px;padding:10px 12px">
+<div class="l"><span class="m">지금 쓸 계정</span><span class="m">왜? 남은 62% ÷ 27시간 = 2.3%/시간</span></div>
+<div style="display:flex;align-items:center;gap:8px;margin:6px 0 2px"><span class="c cl">B</span><span style="font-size:16px;font-weight:500">Claude B</span><span style="margin-left:auto;font-size:16px;font-weight:500">1일 3시간 뒤 소멸</span></div>
+<div class="m">주간 62% 남음 · <span class="wa">이대로면 55% 버려짐</span></div>
+<div style="display:flex;align-items:center;gap:6px;margin-top:8px"><button style="font-size:12px;height:28px">Claude B 열기</button><button style="font-size:12px;height:28px">1시간 뒤 다시</button><span class="m" style="margin-left:auto">다음</span><span class="c gk">K</span><span class="c gm">P</span></div>
+</div>
+<div class="tl">
+<div style="position:absolute;left:0;right:0;bottom:20px;height:0.5px;background:var(--border-strong)"></div>
+<div class="lp" style="left:23%"><span class="c cl">B</span><span class="sm sw" style="height:34px"></span></div>
+<div class="lp" style="left:35.5%"><span class="c cl">A</span><span class="sm" style="height:9px"></span></div>
+<div class="lp" style="left:65%"><span class="c gm">P</span><span class="sm sw" style="height:29px"></span></div>
+<div class="lp" style="left:73%"><span class="c gk">K</span><span class="sm sw" style="height:50px"></span></div>
+<div class="lp" style="left:80%"><span class="c cl">C</span><span class="sm" style="height:26px"></span></div>
+<div class="lp" style="left:94%"><span class="c cx">X</span><span class="sm" style="height:24px"></span></div>
+<span class="ax" style="left:2%">지금</span><span class="ax" style="left:8%;margin-left:14px">금</span><span class="ax" style="left:28%">토</span><span class="ax" style="left:48%">일</span><span class="ax" style="left:68%">월</span><span class="ax" style="left:88%">화</span>
+</div>
+<div class="m" style="margin:4px 0 6px">기둥 높이는 아직 안 쓴 양, 주황은 버려질 위험</div>
+<div class="r"><div><div style="font-weight:500">1일 3시간</div><div class="m">금 18:00</div></div><div><div style="display:flex;align-items:center;gap:6px"><span class="c cl">B</span><span>Claude B</span></div><div class="bar"><span class="u" style="width:38%"></span><span class="g" style="left:38%;width:46%"></span><span class="t" style="left:84%"></span></div></div><div style="text-align:right"><div>62% 남음</div><span class="p pw">곧 소멸</span></div></div>
+<div class="r"><div><div style="font-weight:500">1일 18시간</div><div class="m">토 09:00</div></div><div><div style="display:flex;align-items:center;gap:6px"><span class="c cl">A</span><span>Claude A</span></div><div class="bar"><span class="u" style="width:84%"></span><span class="t" style="left:75%"></span></div></div><div style="text-align:right"><div>16% 남음</div><span class="p">순항</span></div></div>
+<div class="r"><div><div style="font-weight:500">3일 6시간</div><div class="m">일 20:20</div></div><div><div style="display:flex;align-items:center;gap:6px"><span class="c gm">P</span><span>Gemini 개인</span></div><div class="bar"><span class="u" style="width:47%"></span><span class="g" style="left:47%;width:6%"></span><span class="t" style="left:53%"></span></div></div><div style="text-align:right"><div>53% 남음</div><span class="p pw">조금 뒤처짐</span></div></div>
+<div class="r"><div><div style="font-weight:500">3일 18시간</div><div class="m">월 08:20</div></div><div><div style="display:flex;align-items:center;gap:6px"><span class="c gk">K</span><span>Grok</span></div><div class="bar"><span class="u" style="width:9%"></span><span class="g" style="left:9%;width:37%"></span><span class="t" style="left:46%"></span></div></div><div style="text-align:right"><div>91% 남음</div><span class="p pw">뒤처짐</span></div></div>
+<div class="r"><div><div style="font-weight:500">3일 19시간</div><div class="m">월 10:00</div></div><div><div style="display:flex;align-items:center;gap:6px"><span class="c cl">C</span><span>Claude C</span></div><div class="bar"><span class="s" style="width:24%"></span><span class="t" style="left:45%"></span></div></div><div style="text-align:right"><div class="m">~76% 남음</div><span class="p">9시간 전 값</span></div></div>
+<div class="r"><div><div style="font-weight:500">4일 17시간</div><div class="m">화 07:20</div></div><div><div style="display:flex;align-items:center;gap:6px"><span class="c cx">X</span><span>Codex</span></div><div class="bar"><span class="u" style="width:57%"></span><span class="t" style="left:32%"></span></div></div><div style="text-align:right"><div>43% 남음</div><span class="p"><i class="ti ti-lock" aria-hidden="true"></i> 15:05 재개</span></div></div>
+<div class="r"><div><div class="m">알 수 없음</div></div><div><div style="display:flex;align-items:center;gap:6px"><span class="c gm">E</span><span>Gemini 엔터프라이즈</span></div><div class="bar" style="background:transparent;border:1px dashed var(--border-strong);box-sizing:border-box"></div></div><div style="text-align:right"><div class="m">?</div><span class="p">수동</span></div></div>
+<div class="l m" style="border-top:0.5px solid var(--border);padding-top:8px"><span class="wa">낭비 위험 3개 계정</span><span>최신 5 · 오래됨 1 · 수동 1</span></div>
+</div></div>
