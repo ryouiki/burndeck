@@ -21,3 +21,6 @@ logs/
 .vscode/
 .idea/
 Thumbs.db
+
+# per-agent / per-track cargo target dirs
+target-*/
