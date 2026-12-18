@@ -98,6 +98,62 @@ pub fn age(secs: i64) -> String {
     }
 }
 
+/// [`AGE_UNKNOWN`] for the rail cell.
+pub const AGE_UNKNOWN_COMPACT: &str = "불명";
+
+/// [`duration`] in the compact form the 44 px rail cell has room for (the
+/// notation of the design spec's wireframe): no spaces and `h` for hours.
+/// `"1일18h"`, `"2일"`, `"3h20분"`, `"3h"`, `"45분"`, `"곧"`. Truncates like
+/// [`duration`].
+pub fn duration_compact(secs: i64) -> String {
+    if secs < time::MINUTE {
+        return "곧".to_string();
+    }
+    let minutes = secs / time::MINUTE;
+    if minutes < 60 {
+        return format!("{minutes}분");
+    }
+    let hours = minutes / 60;
+    if hours < 24 {
+        return match minutes % 60 {
+            0 => format!("{hours}h"),
+            m => format!("{hours}h{m}분"),
+        };
+    }
+    match hours % 24 {
+        0 => format!("{}일", hours / 24),
+        h => format!("{}일{h}h", hours / 24),
+    }
+}
+
+/// [`age`] in the compact form of the rail cell: `"방금"`, `"6분전"`,
+/// `"9h전"`, `"2일전"`.
+pub fn age_compact(secs: i64) -> String {
+    if secs < time::MINUTE {
+        "방금".to_string()
+    } else if secs < time::HOUR {
+        format!("{}분전", secs / time::MINUTE)
+    } else if secs < time::DAY {
+        format!("{}h전", secs / time::HOUR)
+    } else {
+        format!("{}일전", secs / time::DAY)
+    }
+}
+
+/// [`error_reason`] as one short word for the rail cell. The full reason
+/// stays in the hover card and the status column.
+pub fn error_reason_compact(class: FetchErrorClass) -> &'static str {
+    match class {
+        FetchErrorClass::SignIn => "로그인",
+        FetchErrorClass::Expired => "만료",
+        FetchErrorClass::RateLimited => "제한",
+        FetchErrorClass::Unsupported => "미지원",
+        FetchErrorClass::Network => "끊김",
+        FetchErrorClass::Parse => "형식",
+        FetchErrorClass::Unknown => "오류",
+    }
+}
+
 /// Local wall-clock time, `"14:26"`.
 pub fn clock_time(t: EpochSecs, clock: &LocalClock) -> String {
     let c = clock.civil(t);
@@ -331,6 +387,49 @@ mod tests {
         assert_eq!(age(5 * H + 8 * M), "5시간 전");
         assert_eq!(age(23 * H + 59 * M), "23시간 전");
         assert_eq!(age(2 * D + 5 * H), "2일 전");
+    }
+
+    #[test]
+    fn compact_forms_for_the_rail_cell() {
+        assert_eq!(duration_compact(D + 18 * H + 59 * M), "1일18h");
+        assert_eq!(duration_compact(2 * D + 59 * M), "2일");
+        assert_eq!(duration_compact(12 * D + 21 * H), "12일21h");
+        assert_eq!(duration_compact(3 * H + 20 * M), "3h20분");
+        assert_eq!(duration_compact(3 * H), "3h");
+        assert_eq!(duration_compact(23 * H + 59 * M + 59), "23h59분");
+        assert_eq!(duration_compact(45 * M + 59), "45분");
+        assert_eq!(duration_compact(59), "곧");
+        assert_eq!(duration_compact(-500), "곧");
+        assert_eq!(age_compact(-5), "방금");
+        assert_eq!(age_compact(6 * M), "6분전");
+        assert_eq!(age_compact(59 * M + 59), "59분전");
+        assert_eq!(age_compact(5 * H + 8 * M), "5h전");
+        assert_eq!(age_compact(2 * D + 5 * H), "2일전");
+        for bad in [i64::MIN, i64::MAX] {
+            assert!(!duration_compact(bad).is_empty());
+            assert!(!age_compact(bad).is_empty());
+        }
+        // Same breakpoints as the long forms: only the notation differs.
+        for secs in [0, 59, M, 59 * M, H, H + M, 23 * H, D, D + H, 9 * D + 23 * H] {
+            let long = duration(secs).replace("시간", "h").replace(' ', "");
+            assert_eq!(duration_compact(secs), long, "{secs}");
+            let long = age(secs).replace("시간", "h").replace(' ', "");
+            assert_eq!(age_compact(secs), long, "{secs}");
+        }
+        // Every compact reason is at most three characters wide.
+        for class in [
+            FetchErrorClass::SignIn,
+            FetchErrorClass::Expired,
+            FetchErrorClass::RateLimited,
+            FetchErrorClass::Unsupported,
+            FetchErrorClass::Network,
+            FetchErrorClass::Parse,
+            FetchErrorClass::Unknown,
+        ] {
+            let word = error_reason_compact(class);
+            assert!((2..=3).contains(&word.chars().count()), "{word}");
+        }
+        assert_eq!(error_reason_compact(FetchErrorClass::SignIn), "로그인");
     }
 
     #[test]

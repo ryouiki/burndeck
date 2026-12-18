@@ -139,7 +139,7 @@ struct AccountView {
     long: Option<WindowView>, short: Option<WindowView>, extras: Vec<WindowView>,
     pace: Option<Pace>, band: Option<Band>, locked: bool, locked_until: Option<EpochSecs>,
     score: f64, rank: Option<u8>, excluded_reason: Option<String>,
-    caption: String, caption_kind: CaptionKind, status: String,
+    caption: String, caption_compact: String, caption_kind: CaptionKind, status: String,
     forecast: Option<String>, queue_note: Option<String>,
 }
 enum CaptionKind { Reset, Age, Lock, Manual, SignIn, RateLimited, Unknown, NotStarted, Blank }
@@ -168,6 +168,7 @@ Strings (all Korean, produced by `fmt`):
 | Field | Content |
 |---|---|
 | `caption` | Manual `수동`; no data: the reason of the last error (`로그인 필요`, `토큰 만료`, `조회 제한`, `연결 실패`, `형식 오류`, `지원 안 됨`, `오류`) or `미확인` when nothing was tried; locked: countdown `45분` or `잠김`; Stale: `9시간 전` (`시각 불명`); Live: time to long reset `1일 3시간`, `미시작`, or `—` |
+| `caption_compact` | the same caption for the 44 px rail cell, where the long form does not fit: `1일18h`, `3h20분`, `45분`, `5h전`, `불명`, `로그인`, `만료`, `제한`, `끊김`, `형식`, `미지원`, `오류`; `수동`, `미확인`, `미시작`, `잠김`, `—` unchanged |
 | `status` | `수동 입력` / same as caption when there is no data / age when stale / `남는 중`, `페이스 맞음`, `과속 +12%p`, `완소`, `미시작` / `—` |
 | `age` | `6분 전` for any account with a reading (hover card) |
 | `error_note` | reason of the last failed attempt, also next to a live or stale value |
@@ -225,6 +226,7 @@ enum ConfigError { NotFound, Io(io::Error), Parse(String), Invalid(Vec<String>) 
 | `duration(secs)` | `1일 3시간`, `2일`, `3시간 20분`, `45분`, `곧` (< 1 min); truncates |
 | `duration_hours(h)` | same, from fractional hours |
 | `age(secs)` | `방금`, `6분 전`, `9시간 전`, `2일 전` |
+| `duration_compact(secs)` / `age_compact(secs)` | rail-cell notation: `1일18h`, `2일`, `3h20분`, `45분`, `곧` / `방금`, `6분전`, `9h전`, `2일전` |
 | `clock_time(t, clock)` | `14:26` |
 | `weekday_time(t, clock)` | `금 18:00` |
 | `reset_stamp(t, now, clock)` | `금 18:00`; 7 days or more ahead: `1/14 18:00` |
@@ -241,10 +243,11 @@ enum ConfigError { NotFound, Io(io::Error), Parse(String), Invalid(Vec<String>) 
 | `unlock_in(secs)` | `45분 뒤 풀림` |
 | `stale_value(age_secs)` | `9시간 전 값` |
 | `error_reason(class)` | `로그인 필요`, `토큰 만료`, `조회 제한`, `지원 안 됨`, `연결 실패`, `형식 오류`, `오류` |
+| `error_reason_compact(class)` | `로그인`, `만료`, `제한`, `미지원`, `끊김`, `형식`, `오류` |
 | `updated_line(last, next, clock)` | `마지막 갱신 14:18 · 다음 14:26` (`next = None`: first half only) |
 | `excluded_line(pairs)` | `제외: Codex 45분 뒤 풀림 · Claude A 순항` |
 
-Constants: `DASH`, `SEP`, `MANUAL`, `MANUAL_ENTRY`, `SIGN_IN_NEEDED`, `UNKNOWN`, `RATE_LIMITED`, `LOCKED`, `CRUISING`, `NOT_STARTED`, `NO_LIMIT_INFO`, `NO_RESET_INFO`, `NO_USAGE_INFO`, `AGE_UNKNOWN`, `ESTIMATED`, `NEXT_HEADING` (`지금`), `NEXT_NONE`, `QUEUE_HEADING` (`지금 태울 순서`), `EXCLUDED_PREFIX`, `NOT_URGENT`.
+Constants: `DASH`, `SEP`, `MANUAL`, `MANUAL_ENTRY`, `SIGN_IN_NEEDED`, `UNKNOWN`, `RATE_LIMITED`, `LOCKED`, `CRUISING`, `NOT_STARTED`, `NO_LIMIT_INFO`, `NO_RESET_INFO`, `NO_USAGE_INFO`, `AGE_UNKNOWN`, `AGE_UNKNOWN_COMPACT`, `ESTIMATED`, `NEXT_HEADING` (`지금`), `NEXT_NONE`, `QUEUE_HEADING` (`지금 태울 순서`), `EXCLUDED_PREFIX`, `NOT_URGENT`.
 
 ## Notes for the collectors
 
@@ -264,7 +267,7 @@ Constants: `DASH`, `SEP`, `MANUAL`, `MANUAL_ENTRY`, `SIGN_IN_NEEDED`, `UNKNOWN`,
 - Draw from `Board` only; do not recompute pace, rank or strings.
 - Ring arc = `long.used`, time tick = `long.elapsed`, amber gap = from `used` to `elapsed` when `band == Some(Surplus)` (`band` is `None` unless the trust is Live or Stale).
 - Texture from `trust`: Live solid; Stale dashed + clock; RateLimited / Unknown / Manual dotted + `?` (no value to draw); SignIn red dot, with the last ring dashed when `long` is present.
-- `caption_kind` selects the caption glyph (clock, lock, `?`).
+- `caption_kind` selects the caption glyph (clock, lock, `?`). The rail cell shows `caption_compact`; `caption` is the long form for wider places.
 - `estimated` windows carry the `추정` marker (`fmt::ESTIMATED`); `not_started` windows the `미시작` one (`fmt::NOT_STARTED`).
 - Hover card header: `age` + `method`; show `error_note` when present.
 - Panel footer: `fmt::updated_line(board.last_updated, next_poll_time, &clock)`.

@@ -9,3 +9,15 @@ description = "Provider collectors for burndeck: read-only usage readers, offici
 burndeck-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Only what the shared infrastructure needs: child processes in a job object
+# (proc), WinHTTP (http), the credential-manager presence check and the file
+# version resource (detect). Provider modules use proc / http, not Win32.
+windows = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Credentials",
+    "Win32_System_Threading",
+    "Win32_System_JobObjects",
+    "Win32_Networking_WinHttp",
+    "Win32_Storage_FileSystem",
+] }

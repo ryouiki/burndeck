@@ -1,0 +1,38 @@
+{
+  "_note": "Synthetic example for offline parser tests.",
+  "file": "~/.grok/logs/unified.jsonl",
+  "match": "msg === \"billing: fetched credits config\"",
+  "line": {
+    "ts": "2026-12-17T16:30:00.123Z",
+    "src": "shell",
+    "pid": 0,
+    "ver": "1.0.112",
+    "lvl": "info",
+    "msg": "billing: fetched credits config",
+    "ctx": {
+      "config": {
+        "creditUsagePercent": 25,
+        "currentPeriod": {
+          "type": "USAGE_PERIOD_TYPE_WEEKLY",
+          "start": "2026-12-14T08:00:00.123456+00:00",
+          "end": "2026-12-21T08:00:00.123456+00:00"
+        },
+        "onDemandCap": {
+          "val": 0
+        },
+        "onDemandUsed": {
+          "val": 0
+        },
+        "prepaidBalance": {
+          "val": 0
+        },
+        "isUnifiedBillingUser": true,
+        "billingPeriodStart": "2026-12-14T08:00:00.123456+00:00",
+        "billingPeriodEnd": "2026-12-21T08:00:00.123456+00:00",
+        "historyLen": 0
+      },
+      "onDemandEnabled": null,
+      "subscriptionTier": "SuperGrok"
+    }
+  }
+}

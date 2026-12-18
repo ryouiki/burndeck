@@ -1,0 +1,38 @@
+{
+  "_note": "Synthetic example for offline parser tests.",
+  "logged_in_default_config_dir": {
+    "_command": "claude auth status --json",
+    "_exitCode": 0,
+    "stdout": {
+      "loggedIn": true,
+      "authMethod": "claude.ai",
+      "apiProvider": "firstParty",
+      "analyticsDisabled": false,
+      "projectsDirectory": "<path>",
+      "configDirectory": "<path: %USERPROFILE%\\.claude>",
+      "loginExpiresAt": null,
+      "consoleProfileSignInOffered": true,
+      "email": "<email>",
+      "orgId": "<uuid>",
+      "orgName": "<org-name>",
+      "subscriptionType": "max",
+      "storedClaudeAiLogin": true,
+      "planTier": "max_20x",
+      "storedLoginOrganizationUuid": "<uuid>"
+    }
+  },
+  "logged_out_fresh_config_dir": {
+    "_command": "$env:CLAUDE_CONFIG_DIR = '<empty dir>'; claude auth status --json",
+    "_exitCode": 1,
+    "stdout": {
+      "loggedIn": false,
+      "authMethod": "none",
+      "apiProvider": "firstParty",
+      "analyticsDisabled": false,
+      "projectsDirectory": "<path: <CLAUDE_CONFIG_DIR>\\projects>",
+      "configDirectory": "<path: the CLAUDE_CONFIG_DIR that was passed>",
+      "loginExpiresAt": null,
+      "consoleProfileSignInOffered": true
+    }
+  }
+}

@@ -57,7 +57,8 @@ autostart = false
 #   primary_scope  한도가 여러 묶음으로 나올 때 링에 보일 묶음 이름
 #               (예: Antigravity의 "gemini" | "3p"). 없으면 가장 많이 쓴 묶음
 #   active_refresh  true면 공식 CLI에 최신 값을 직접 물어본다 (Claude: claude -p "/usage").
-#               이때 CLI가 자기 로그인을 스스로 갱신할 수 있다. 기본 false
+#               이때 CLI가 자기 로그인을 스스로 갱신할 수 있다.
+#               기본: Claude는 true(쉬는 계정도 최신 값), 나머지는 false
 
 [[accounts]]
 id = "claude-a"
@@ -145,9 +146,17 @@ pub const CONFIG_HELP: &str = r#"# burndeck 설정 (이 PC 전용). 저장하면
 #   primary_scope  한도가 여러 묶음으로 나올 때 링에 보일 묶음 이름
 #                  (예: Antigravity의 "gemini" | "3p"). 없으면 가장 많이 쓴 묶음
 #   active_refresh true면 공식 CLI에 최신 값을 직접 물어본다 (Claude: claude -p "/usage").
-#                  이때 CLI가 자기 로그인을 스스로 갱신할 수 있다. 기본 false
+#                  이때 CLI가 자기 로그인을 스스로 갱신할 수 있다.
+#                  기본: Claude는 true(쉬는 계정도 최신 값), 나머지는 false
 
 "#;
+
+/// Provider default for [`AccountConfig::active_refresh`]: the owner chose
+/// fresh numbers for idle Claude accounts (2026-12-18); other providers keep
+/// the passive behaviour unless an account opts in.
+pub fn active_refresh_default(provider: Provider) -> bool {
+    matches!(provider, Provider::Claude)
+}
 
 /// Why a config could not be loaded or saved.
 #[derive(Debug)]
@@ -414,10 +423,12 @@ pub struct AccountConfig {
     /// Allow the official collector to run a provider CLI command that asks
     /// the vendor for fresh numbers and may make the CLI renew its own login
     /// while doing so (Claude: `claude -p "/usage"`). The app itself never
-    /// renews a token. Default `false`: only passive official sources
-    /// (Claude: the statusline snapshot) are read.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub active_refresh: bool,
+    /// renews a token. `None` takes the provider default (see
+    /// [`AccountConfig::active_refresh`]): on for Claude, so idle Claude
+    /// accounts still get fresh numbers; off for the others, which then read
+    /// only what does not make their CLI renew a login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_refresh: Option<bool>,
 }
 
 impl AccountConfig {
@@ -440,8 +451,16 @@ impl AccountConfig {
             poll_minutes: None,
             exe: None,
             primary_scope: None,
-            active_refresh: false,
+            active_refresh: None,
         }
+    }
+
+    /// Whether the official collector may run a CLI command that can make
+    /// the CLI renew its own login. The explicit setting wins; otherwise
+    /// [`active_refresh_default`] for the provider.
+    pub fn active_refresh(&self) -> bool {
+        self.active_refresh
+            .unwrap_or_else(|| active_refresh_default(self.provider))
     }
 
     /// `label`, or the provider's display name when the label is blank.
@@ -1524,5 +1543,26 @@ mod tests {
         assert_eq!(expand_path("~/x", &unix), "/home/t/x");
         let none = |_: &str| None;
         assert_eq!(expand_path("~/x", &none), "~/x");
+    }
+
+    #[test]
+    fn active_refresh_defaults_on_for_claude_only() {
+        let c = AccountConfig::new("c", Provider::Claude, "C", "C");
+        assert!(c.active_refresh());
+        let x = AccountConfig::new("x", Provider::Codex, "X", "X");
+        assert!(!x.active_refresh());
+        let mut off = c.clone();
+        off.active_refresh = Some(false);
+        assert!(!off.active_refresh());
+        let parsed = Config::from_toml(
+            "[[accounts]]\nid = \"a\"\nprovider = \"claude\"\ninitial = \"A\"\nactive_refresh = false\n",
+        )
+        .unwrap();
+        assert!(!parsed.accounts[0].active_refresh());
+        let default =
+            Config::from_toml("[[accounts]]\nid = \"a\"\nprovider = \"claude\"\ninitial = \"A\"\n")
+                .unwrap();
+        assert!(default.accounts[0].active_refresh());
+        assert!(!default.to_toml().unwrap().contains("active_refresh"));
     }
 }

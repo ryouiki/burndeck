@@ -187,6 +187,11 @@ pub struct AccountView {
     pub excluded_reason: Option<String>,
     /// The 10 px caption under the ring.
     pub caption: String,
+    /// The same caption in the compact notation a 44 px rail cell has room
+    /// for (`"1일18h"`, `"5h전"`, `"로그인"`): [`fmt::duration_compact`],
+    /// [`fmt::age_compact`], [`fmt::error_reason_compact`].
+    #[serde(default)]
+    pub caption_compact: String,
     pub caption_kind: CaptionKind,
     /// Text for the status column of the expanded panel.
     pub status: String,
@@ -495,6 +500,7 @@ fn build_account(
         rank: None,
         excluded_reason: None,
         caption: String::new(),
+        caption_compact: String::new(),
         caption_kind: CaptionKind::Blank,
         status: String::new(),
         forecast: None,
@@ -521,27 +527,70 @@ fn fill_text(view: &mut AccountView, now: EpochSecs, clock: &LocalClock) {
             .unwrap_or_else(|| fallback.to_string())
     };
 
-    // Caption: the thing that matters most right now.
-    let (caption, kind) = match view.trust {
-        Trust::Manual => (fmt::MANUAL.to_string(), CaptionKind::Manual),
-        Trust::SignIn => (no_data(fmt::SIGN_IN_NEEDED), CaptionKind::SignIn),
-        Trust::Unknown => (no_data(fmt::UNKNOWN), CaptionKind::Unknown),
-        Trust::RateLimited => (no_data(fmt::RATE_LIMITED), CaptionKind::RateLimited),
-        Trust::Live | Trust::Stale if view.locked => (
-            view.locked_until.map_or_else(
-                || fmt::LOCKED.to_string(),
-                |t| fmt::duration(t.saturating_sub(now)),
-            ),
-            CaptionKind::Lock,
+    // The compact twin of `no_data`, for the rail cell.
+    let no_data_compact = |fallback: &str| {
+        view.last_error
+            .as_ref()
+            .map_or(fallback, |e| fmt::error_reason_compact(e.class))
+            .to_string()
+    };
+
+    // Caption: the thing that matters most right now. The compact form says
+    // the same thing in the notation of the rail cell.
+    let (caption, compact, kind) = match view.trust {
+        Trust::Manual => (
+            fmt::MANUAL.to_string(),
+            fmt::MANUAL.to_string(),
+            CaptionKind::Manual,
         ),
-        Trust::Stale => (age_text.clone(), CaptionKind::Age),
-        Trust::Live if long_not_started => (fmt::NOT_STARTED.to_string(), CaptionKind::NotStarted),
+        Trust::SignIn => (
+            no_data(fmt::SIGN_IN_NEEDED),
+            no_data_compact(fmt::error_reason_compact(FetchErrorClass::SignIn)),
+            CaptionKind::SignIn,
+        ),
+        Trust::Unknown => (
+            no_data(fmt::UNKNOWN),
+            no_data_compact(fmt::UNKNOWN),
+            CaptionKind::Unknown,
+        ),
+        Trust::RateLimited => (
+            no_data(fmt::RATE_LIMITED),
+            no_data_compact(fmt::error_reason_compact(FetchErrorClass::RateLimited)),
+            CaptionKind::RateLimited,
+        ),
+        Trust::Live | Trust::Stale if view.locked => {
+            let left = view.locked_until.map(|t| t.saturating_sub(now));
+            (
+                left.map_or_else(|| fmt::LOCKED.to_string(), fmt::duration),
+                left.map_or_else(|| fmt::LOCKED.to_string(), fmt::duration_compact),
+                CaptionKind::Lock,
+            )
+        }
+        Trust::Stale => (
+            age_text.clone(),
+            age_secs.map_or_else(|| fmt::AGE_UNKNOWN_COMPACT.to_string(), fmt::age_compact),
+            CaptionKind::Age,
+        ),
+        Trust::Live if long_not_started => (
+            fmt::NOT_STARTED.to_string(),
+            fmt::NOT_STARTED.to_string(),
+            CaptionKind::NotStarted,
+        ),
         Trust::Live => match view.long.as_ref().and_then(|l| l.secs_left(now)) {
-            Some(secs) => (fmt::duration(secs), CaptionKind::Reset),
-            None => (fmt::DASH.to_string(), CaptionKind::Blank),
+            Some(secs) => (
+                fmt::duration(secs),
+                fmt::duration_compact(secs),
+                CaptionKind::Reset,
+            ),
+            None => (
+                fmt::DASH.to_string(),
+                fmt::DASH.to_string(),
+                CaptionKind::Blank,
+            ),
         },
     };
     view.caption = caption;
+    view.caption_compact = compact;
     view.caption_kind = kind;
 
     // Status column.
@@ -776,6 +825,7 @@ mod tests {
         assert_eq!(cb.band, Some(Band::Surplus));
         assert_eq!(cb.plan.as_deref(), Some("Max 5x"));
         assert_eq!(cb.caption, "1일 4시간");
+        assert_eq!(cb.caption_compact, "1일4h");
         assert_eq!(cb.caption_kind, CaptionKind::Reset);
         assert_eq!(cb.status, "남는 중");
         assert_eq!(
@@ -813,6 +863,7 @@ mod tests {
         assert!(close(gk.score, 0.37, 0.005));
         assert!(gk.short.is_none());
         assert_eq!(gk.caption, "6일 2시간");
+        assert_eq!(gk.caption_compact, "6일2h");
         assert_eq!(
             gk.queue_note.as_deref(),
             Some("54% 버려질 예정 · 급하진 않음")
@@ -840,6 +891,7 @@ mod tests {
         assert_eq!(cx.score, 0.0);
         assert_eq!(cx.band, Some(Band::Over));
         assert_eq!(cx.caption, "42분");
+        assert_eq!(cx.caption_compact, "42분");
         assert_eq!(cx.caption_kind, CaptionKind::Lock);
         assert_eq!(cx.excluded_reason.as_deref(), Some("42분 뒤 풀림"));
         assert_eq!(cx.status, "과속 +12%p");
@@ -852,6 +904,7 @@ mod tests {
         assert_eq!(cc.pace.unwrap().waste, 0.0);
         assert_eq!(cc.score, 0.0);
         assert_eq!(cc.caption, "5시간 전");
+        assert_eq!(cc.caption_compact, "5h전");
         assert_eq!(cc.caption_kind, CaptionKind::Age);
         assert_eq!(cc.excluded_reason.as_deref(), Some("5시간 전 값"));
         let cc_short = cc.short.as_ref().unwrap();
@@ -863,6 +916,7 @@ mod tests {
         let ge = b.account("gemini-ent").unwrap();
         assert_eq!(ge.trust, Trust::Manual);
         assert_eq!(ge.caption, "수동");
+        assert_eq!(ge.caption_compact, "수동");
         assert_eq!(ge.caption_kind, CaptionKind::Manual);
         assert_eq!(ge.excluded_reason.as_deref(), Some("수동"));
         assert_eq!(ge.status, "수동 입력");
@@ -1184,6 +1238,7 @@ mod tests {
         assert!(cc.locked);
         assert_eq!(cc.locked_until, None);
         assert_eq!(cc.caption, "잠김");
+        assert_eq!(cc.caption_compact, "잠김");
         assert_eq!(cc.caption_kind, CaptionKind::Lock);
         assert_eq!(cc.excluded_reason.as_deref(), Some("잠김"));
 
@@ -1282,6 +1337,7 @@ mod tests {
         assert!(!noreset.long.as_ref().unwrap().not_started);
         assert!(noreset.pace.is_none());
         assert_eq!(noreset.caption, "—");
+        assert_eq!(noreset.caption_compact, "—");
         assert_eq!(noreset.caption_kind, CaptionKind::Blank);
         assert_eq!(noreset.excluded_reason.as_deref(), Some("리셋 정보 없음"));
 
@@ -1393,6 +1449,57 @@ mod tests {
         );
         assert_eq!(b.account("none").unwrap().last_error, None);
         assert_eq!(b.next, Some(3));
+    }
+
+    #[test]
+    fn compact_captions_say_the_same_in_fewer_characters() {
+        let c = config(&[
+            "none", "signin", "expired", "limited", "net", "stale", "live", "fresh",
+        ]);
+        let failed = |id: &str, e: FetchError| {
+            let mut s = AccountState::new(id);
+            s.apply(Err(e), now() - M);
+            s
+        };
+        let states = [
+            failed("signin", FetchError::sign_in("no credentials")),
+            failed("expired", FetchError::expired("token expired")),
+            failed("limited", FetchError::rate_limited("429")),
+            failed("net", FetchError::network("timeout")),
+            state("stale", 45 * M, vec![weekly(10.0, 50)]),
+            state("live", M, vec![weekly(10.0, 42)]),
+            // Untouched pool: no reset time yet.
+            state(
+                "fresh",
+                M,
+                vec![UsageWindow::from_percent("주간", Some(WEEK), 0.0)],
+            ),
+        ];
+        let b = board(&c, &states);
+        let pair = |id: &str| {
+            let a = b.account(id).unwrap();
+            (a.caption.as_str(), a.caption_compact.as_str())
+        };
+        assert_eq!(pair("none"), ("미확인", "미확인"));
+        assert_eq!(pair("signin"), ("로그인 필요", "로그인"));
+        assert_eq!(pair("expired"), ("토큰 만료", "만료"));
+        assert_eq!(pair("limited"), ("조회 제한", "제한"));
+        assert_eq!(pair("net"), ("연결 실패", "끊김"));
+        assert_eq!(pair("stale"), ("45분 전", "45분전"));
+        assert_eq!(pair("live"), ("1일 18시간", "1일18h"));
+        assert_eq!(pair("fresh"), ("미시작", "미시작"));
+        // The compact form never carries a space and is never longer.
+        for a in &b.accounts {
+            assert!(!a.caption_compact.contains(' '), "{}", a.caption_compact);
+            assert!(a.caption_compact.chars().count() <= a.caption.chars().count());
+            assert!(!a.caption_compact.is_empty());
+        }
+        // A reading from a wrong clock: the age is unknown in both forms.
+        let mut future = state("stale", 0, vec![weekly(10.0, 50)]);
+        future.last_reading.as_mut().unwrap().as_of = now() + H;
+        let b = board(&config(&["stale"]), &[future]);
+        assert_eq!(b.accounts[0].caption, fmt::AGE_UNKNOWN);
+        assert_eq!(b.accounts[0].caption_compact, fmt::AGE_UNKNOWN_COMPACT);
     }
 
     #[test]

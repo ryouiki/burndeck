@@ -1,0 +1,133 @@
+//! The collapsed rail: NEXT capsule, then one ring per account.
+
+use burndeck_core::fmt;
+
+use super::parts::{self, Ink};
+use super::{ring, Scene, ViewState};
+use crate::geom::{Path, Rect};
+use crate::gfx::{Align, Canvas, Cap, TextStyle};
+use crate::layout::{Hit, RailLayout, CARD_RADIUS};
+use crate::theme::{SURFACE_ALPHA_ACTIVE, SURFACE_ALPHA_IDLE};
+
+/// The capsule's outline with a gap in the top edge for the legend.
+fn capsule_outline(rect: Rect, radius: f32, line: f32, gap: (f32, f32)) -> Path {
+    let half = line / 2.0;
+    let (l, t, r, b) = (
+        rect.x + half,
+        rect.y + half,
+        rect.right() - half,
+        rect.bottom() - half,
+    );
+    let rad = (radius - half).max(0.0);
+    Path::new()
+        .move_to(gap.1.clamp(l + rad, r - rad), t)
+        .line_to(r - rad, t)
+        .arc_to(r, t + rad, rad, false, true)
+        .line_to(r, b - rad)
+        .arc_to(r - rad, b, rad, false, true)
+        .line_to(l + rad, b)
+        .arc_to(l, b - rad, rad, false, true)
+        .line_to(l, t + rad)
+        .arc_to(l + rad, t, rad, false, true)
+        .line_to(gap.0.clamp(l + rad, r - rad), t)
+}
+
+fn paint_capsule(
+    canvas: &Canvas<'_>,
+    ink: &Ink<'_>,
+    scene: &Scene<'_>,
+    l: &RailLayout,
+    hovered: bool,
+) {
+    let radius = ink.px(CARD_RADIUS);
+    if hovered {
+        canvas.fill_round_rect(l.capsule, radius, ink.p.hover);
+    }
+
+    // Legend "지금", sitting on the top border.
+    let legend_style = TextStyle::new(ink.px(9.5), 700, ink.p.amber);
+    let pad = ink.px(4.0).round();
+    let legend_w = (canvas.measure(fmt::NEXT_HEADING, &legend_style) + 2.0 * pad)
+        .ceil()
+        .min(l.capsule_legend.w.max(1.0) * 1.5);
+    let gap = (l.capsule_legend.x, l.capsule_legend.x + legend_w);
+    canvas.stroke_path(
+        &capsule_outline(l.capsule, radius, ink.line(), gap),
+        ink.line(),
+        ink.p.border_strong,
+        Cap::Flat,
+    );
+    let legend = Rect::new(gap.0, l.capsule_legend.y, legend_w, l.capsule_legend.h);
+    canvas.text(fmt::NEXT_HEADING, legend, Align::Center, &legend_style);
+
+    let next = scene
+        .board
+        .capsule
+        .as_ref()
+        .and_then(|capsule| Some((capsule, scene.board.accounts.get(capsule.index)?)));
+    match next {
+        Some((capsule, account)) => {
+            parts::chip(canvas, ink, l.capsule_chip, account);
+            canvas.text(
+                &capsule.title,
+                l.capsule_title,
+                Align::Left,
+                &ink.next_title(),
+            );
+            canvas.text(&capsule.sub, l.capsule_sub, Align::Left, &ink.next_sub());
+        }
+        None => {
+            let inner = l.capsule.inset(ink.px(8.0));
+            canvas.text(
+                fmt::NEXT_NONE,
+                inner,
+                Align::Center,
+                &ink.small(ink.p.muted),
+            );
+        }
+    }
+}
+
+/// Paint the rail. `with_body` is false when the rail is the header of the
+/// expanded panel, which has painted the surface already.
+pub fn paint(
+    canvas: &Canvas<'_>,
+    scene: &Scene<'_>,
+    l: &RailLayout,
+    state: &ViewState,
+    with_body: bool,
+) {
+    let ink = Ink {
+        p: &scene.palette,
+        s: l.scale,
+    };
+    if with_body {
+        let alpha = if state.active {
+            SURFACE_ALPHA_ACTIVE
+        } else {
+            SURFACE_ALPHA_IDLE
+        };
+        parts::body(canvas, &ink, l.body, l.radius, alpha);
+    }
+    paint_capsule(canvas, &ink, scene, l, state.hover == Hit::Capsule);
+    for separator in &l.separators {
+        canvas.fill_rect_crisp(*separator, ink.p.border_strong);
+    }
+    for cell in &l.cells {
+        let Some(account) = scene.board.accounts.get(cell.index) else {
+            continue;
+        };
+        if state.hover == Hit::Ring(cell.index) {
+            let inset = ink.px(2.0).round();
+            let highlight = Rect::new(
+                cell.cell.x + ink.px(1.0).round(),
+                cell.cell.y + inset,
+                cell.cell.w - 2.0 * ink.px(1.0).round(),
+                cell.cell.h - 2.0 * inset,
+            );
+            canvas.fill_round_rect(highlight, ink.px(10.0), ink.p.hover);
+        }
+        ring::paint(canvas, &ink, account, cell);
+        ring::paint_caption(canvas, &ink, account, cell.caption);
+    }
+}
