@@ -224,22 +224,6 @@ struct ClaudeOauth {
     rate_limit_tier: Option<Value>,
 }
 
-/// `max` + `default_claude_max_5x` → `max 5x`.
-fn claude_plan(subscription: Option<&str>, tier: Option<&str>) -> Option<String> {
-    let subscription = subscription.map(str::trim).filter(|s| !s.is_empty())?;
-    let multiplier = tier.and_then(|t| {
-        t.split('_').find(|part| {
-            part.len() >= 2
-                && part.ends_with('x')
-                && part[..part.len() - 1].bytes().all(|b| b.is_ascii_digit())
-        })
-    });
-    Some(match multiplier {
-        Some(m) => format!("{subscription} {m}"),
-        None => subscription.to_string(),
-    })
-}
-
 fn claude_login(dir: &Path, config_dir: Option<String>, now: EpochSecs) -> LoginReport {
     let file = dir.join(".credentials.json");
     let Ok(credentials) = util::read_json_capped::<ClaudeCredentials>(&file, util::MAX_SMALL_FILE)
@@ -255,7 +239,7 @@ fn claude_login(dir: &Path, config_dir: Option<String>, now: EpochSecs) -> Login
     };
     let mut login = LoginReport::absent(config_dir);
     login.present = true;
-    login.plan = claude_plan(
+    login.plan = crate::claude::plan_label(
         oauth.subscription_type.as_ref().and_then(Value::as_str),
         oauth.rate_limit_tier.as_ref().and_then(Value::as_str),
     );
@@ -736,7 +720,7 @@ mod tests {
         );
         let config = Config::default_for_detected(&detected);
         let ids: Vec<&str> = config.accounts.iter().map(|a| a.id.as_str()).collect();
-        assert_eq!(ids, ["claude-a", "claude-b", "codex", "gemini", "grok"]);
+        assert_eq!(ids, ["claude", "claude-b", "codex", "gemini", "grok"]);
         assert!(config.validate().is_ok());
         // The generated folder expands back to the real one.
         let dir = config.accounts[1].config_dir.as_deref().unwrap();
@@ -782,21 +766,27 @@ mod tests {
     #[test]
     fn claude_plan_names() {
         assert_eq!(
-            claude_plan(Some("max"), Some("default_claude_max_5x")).as_deref(),
+            crate::claude::plan_label(Some("max"), Some("default_claude_max_5x")).as_deref(),
             Some("max 5x")
         );
         assert_eq!(
-            claude_plan(Some("max"), Some("default_claude_max_20x")).as_deref(),
+            crate::claude::plan_label(Some("max"), Some("default_claude_max_20x")).as_deref(),
             Some("max 20x")
         );
         assert_eq!(
-            claude_plan(Some("pro"), Some("default_claude_ai")).as_deref(),
+            crate::claude::plan_label(Some("pro"), Some("default_claude_ai")).as_deref(),
             Some("pro")
         );
-        assert_eq!(claude_plan(Some("pro"), None).as_deref(), Some("pro"));
-        assert_eq!(claude_plan(None, Some("default_claude_max_5x")), None);
         assert_eq!(
-            claude_plan(Some("max"), Some("x_max")).as_deref(),
+            crate::claude::plan_label(Some("pro"), None).as_deref(),
+            Some("pro")
+        );
+        assert_eq!(
+            crate::claude::plan_label(None, Some("default_claude_max_5x")),
+            None
+        );
+        assert_eq!(
+            crate::claude::plan_label(Some("max"), Some("x_max")).as_deref(),
             Some("max")
         );
     }

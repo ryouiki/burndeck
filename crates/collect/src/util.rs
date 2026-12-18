@@ -8,6 +8,31 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use burndeck_core::normalize;
 use burndeck_core::time::EpochSecs;
 
+/// Bounded interprocess exclusion. The OS releases the lock even on a crash.
+/// The empty file is deliberately kept so all contenders lock the same inode.
+pub fn file_lock(path: &Path, timeout: std::time::Duration) -> io::Result<File> {
+    use std::fs::TryLockError;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)?;
+    let start = std::time::Instant::now();
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(file),
+            Err(TryLockError::WouldBlock) if start.elapsed() < timeout => {
+                std::thread::sleep(std::time::Duration::from_millis(3))
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
 /// Largest credential / settings file a collector will read.
 pub const MAX_SMALL_FILE: u64 = 1024 * 1024;
 

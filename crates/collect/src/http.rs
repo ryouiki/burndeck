@@ -10,8 +10,9 @@
 //!   rate-limit headers. Request headers (which carry the token) and the
 //!   response are never logged and never put in an error.
 
+use crate::proc::Children;
 use std::ffi::c_void;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use burndeck_core::model::FetchError;
 use windows::core::{HSTRING, PCWSTR};
@@ -26,7 +27,7 @@ use windows::Win32::Networking::WinHttp::{
     WINHTTP_QUERY_RAW_HEADERS_CRLF, WINHTTP_QUERY_STATUS_CODE,
 };
 
-/// Default overall patience per phase (resolve, connect, send, receive).
+/// Overall request deadline, also used as the per-phase timeout.
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 /// Default response size cap. Usage documents are a few kilobytes.
 pub const DEFAULT_MAX_BODY: usize = 1024 * 1024;
@@ -51,22 +52,22 @@ const ERROR_WINHTTP_SECURE_FAILURE: u32 = 12175;
 
 /// One GET request.
 #[derive(Clone)]
-pub struct Request<'a> {
+pub struct Request {
     host: &'static str,
-    path: &'a str,
-    headers: Vec<(&'a str, &'a str)>,
+    path: String,
+    headers: Vec<(String, String)>,
     user_agent: String,
     timeout: Duration,
     max_body: usize,
 }
 
-impl<'a> Request<'a> {
+impl Request {
     /// `GET https://<host><path>`. `host` is a bare host name written in the
     /// source; `path` starts with `/` and may carry a fixed query string.
-    pub fn get(host: &'static str, path: &'a str) -> Self {
+    pub fn get(host: &'static str, path: &str) -> Self {
         Request {
             host,
-            path,
+            path: path.into(),
             headers: Vec::new(),
             user_agent: default_user_agent(crate::CLIENT_NAME),
             timeout: DEFAULT_TIMEOUT,
@@ -76,8 +77,8 @@ impl<'a> Request<'a> {
 
     /// Add a request header. The value may be a secret: it is handed to
     /// WinHTTP and never stored or reported anywhere else.
-    pub fn header(mut self, name: &'a str, value: &'a str) -> Self {
-        self.headers.push((name, value));
+    pub fn header(mut self, name: &str, value: &str) -> Self {
+        self.headers.push((name.into(), value.into()));
         self
     }
 
@@ -98,7 +99,14 @@ impl<'a> Request<'a> {
 
     /// Send the request once. See the module documentation.
     pub fn send(&self) -> Result<Response, HttpError> {
-        send(self)
+        self.send_in(&Children::default())
+    }
+
+    pub fn send_in(&self, group: &Children) -> Result<Response, HttpError> {
+        let request = self.clone();
+        bounded(group, self.timeout, move |deadline, group| {
+            send(&request, deadline, group)
+        })
     }
 }
 
@@ -253,8 +261,52 @@ fn valid_header(name: &str, value: &str) -> bool {
         && !value.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
 }
 
-fn send(request: &Request<'_>) -> Result<Response, HttpError> {
-    if !valid_host(request.host) || !valid_path(request.path) {
+// A synchronous WinHTTP call can stall inside a single phase. Its thread
+// owns all buffers and handles until the OS returns. The caller never joins
+// it on shutdown, and it may not begin another phase after cancellation.
+fn check(deadline: Instant, group: &Children) -> Result<(), HttpError> {
+    if group.cancelled() || Instant::now() >= deadline {
+        Err(HttpError::Timeout)
+    } else {
+        Ok(())
+    }
+}
+
+fn bounded<T: Send + 'static>(
+    group: &Children,
+    timeout: Duration,
+    operation: impl FnOnce(Instant, &Children) -> Result<T, HttpError> + Send + 'static,
+) -> Result<T, HttpError> {
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or(HttpError::BadRequest)?;
+    check(deadline, group)?;
+    let owned = group.clone();
+    let (tx, rx) = std::sync::mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .spawn(move || {
+            let _ = tx.send(operation(deadline, &owned));
+        })
+        .map_err(|_| HttpError::Connect)?;
+    loop {
+        check(deadline, group)?;
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_millis(50));
+        match rx.recv_timeout(wait) {
+            Ok(result) => {
+                check(deadline, group)?;
+                return result;
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err(HttpError::Connect),
+            Err(_) => {}
+        }
+    }
+}
+
+fn send(request: &Request, deadline: Instant, group: &Children) -> Result<Response, HttpError> {
+    check(deadline, group)?;
+    if !valid_host(request.host) || !valid_path(&request.path) {
         return Err(HttpError::BadRequest);
     }
     if request.headers.iter().any(|(n, v)| !valid_header(n, v)) {
@@ -285,7 +337,7 @@ fn send(request: &Request<'_>) -> Result<Response, HttpError> {
         let handle = Handle::new(WinHttpOpenRequest(
             connection.0,
             &HSTRING::from("GET"),
-            &HSTRING::from(request.path),
+            &HSTRING::from(request.path.as_str()),
             PCWSTR::null(),
             PCWSTR::null(),
             std::ptr::null(),
@@ -325,12 +377,20 @@ fn send(request: &Request<'_>) -> Result<Response, HttpError> {
             added?;
         }
 
+        check(deadline, group)?;
         WinHttpSendRequest(handle.0, None, None, 0, 0, 0)?;
+        check(deadline, group)?;
         WinHttpReceiveResponse(handle.0, std::ptr::null_mut())?;
 
         let status = query_status(&handle)?;
         let headers = allowed_headers(&query_raw_headers(&handle));
-        let body = read_body(&handle, request.max_body)?;
+        // The status alone establishes a rate limit. A large or stalled
+        // error body must not turn it into a generic transport error.
+        let body = if status == 429 {
+            Vec::new()
+        } else {
+            read_body(&handle, request.max_body, deadline, group)?
+        };
         Ok(Response {
             status,
             body,
@@ -401,10 +461,16 @@ fn allowed_headers(raw: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-unsafe fn read_body(handle: &Handle, max_body: usize) -> Result<Vec<u8>, HttpError> {
+unsafe fn read_body(
+    handle: &Handle,
+    max_body: usize,
+    deadline: Instant,
+    group: &Children,
+) -> Result<Vec<u8>, HttpError> {
     let mut body = Vec::new();
     loop {
         let mut available: u32 = 0;
+        check(deadline, group)?;
         WinHttpQueryDataAvailable(handle.0, &mut available)?;
         if available == 0 {
             return Ok(body);
@@ -415,6 +481,7 @@ unsafe fn read_body(handle: &Handle, max_body: usize) -> Result<Vec<u8>, HttpErr
         let start = body.len();
         body.resize(start + available as usize, 0);
         let mut read: u32 = 0;
+        check(deadline, group)?;
         WinHttpReadData(
             handle.0,
             body[start..].as_mut_ptr().cast::<c_void>(),
@@ -430,6 +497,30 @@ unsafe fn read_body(handle: &Handle, max_body: usize) -> Result<Vec<u8>, HttpErr
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn stalled_transport_obeys_deadline_and_shutdown() {
+        for cancel in [false, true] {
+            let group = Children::default();
+            let started = Instant::now();
+            let timeout = if cancel {
+                DEFAULT_TIMEOUT
+            } else {
+                Duration::from_millis(50)
+            };
+            let (send, recv) = std::sync::mpsc::channel();
+            let result = bounded(&group, timeout, move |_, group| {
+                if cancel {
+                    group.cancel();
+                }
+                let _ = recv.recv_timeout(Duration::from_secs(3));
+                Ok(())
+            });
+            assert_eq!(result, Err(HttpError::Timeout));
+            assert!(started.elapsed() < Duration::from_secs(2));
+            let _ = send.send(());
+        }
+    }
+
     use super::*;
     use burndeck_core::model::FetchErrorClass;
 

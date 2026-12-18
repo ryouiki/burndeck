@@ -87,8 +87,12 @@ fn main() -> ExitCode {
 
     win::attach_parent_console();
     match command {
-        Ok(Command::Statusline { account, chain }) => {
-            cli::statusline(&account, chain.as_deref());
+        Ok(Command::Statusline {
+            account,
+            chain,
+            profile,
+        }) => {
+            cli::statusline(&account, chain.as_deref(), profile);
             ExitCode::SUCCESS
         }
         Err(_) if statusline => {
@@ -99,7 +103,8 @@ fn main() -> ExitCode {
             account,
             source,
             json,
-        }) => print_result(cli::fetch(account.as_deref(), source, json)),
+            force,
+        }) => print_result(cli::fetch(account.as_deref(), source, json, force)),
         Ok(Command::ClaudeSetup {
             config_dir,
             account,

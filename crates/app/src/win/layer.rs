@@ -85,6 +85,15 @@ impl Layer {
         })
     }
 
+    /// WM_DESTROY already owns the old body. Forget it before the handle
+    /// can be recycled, and immediately retire the orphaned shadow.
+    pub(crate) fn body_destroyed(&mut self) {
+        self.body = HWND::default();
+        self.visible = false;
+        self.shape = None;
+        destroy(std::mem::take(&mut self.shadow));
+    }
+
     /// The window that receives input.
     pub fn body(&self) -> HWND {
         self.body
@@ -193,7 +202,11 @@ impl Layer {
 
 impl Drop for Layer {
     fn drop(&mut self) {
-        destroy(self.body);
-        destroy(self.shadow);
+        if !self.body.is_invalid() {
+            destroy(self.body);
+        }
+        if !self.shadow.is_invalid() {
+            destroy(self.shadow);
+        }
     }
 }

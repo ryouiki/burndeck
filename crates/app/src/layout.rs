@@ -13,7 +13,41 @@
 
 use burndeck_core::Board;
 
-use crate::geom::{Rect, Size};
+use crate::geom::{IRect, Rect, Size};
+
+/// Fit small displays and bound the bitmap including both shadow margins.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Limits {
+    pub const SURFACE: Self = Self {
+        width: crate::gfx::MAX_SURFACE_EDGE as f32,
+        height: crate::gfx::MAX_SURFACE_EDGE as f32,
+    };
+    pub fn work(area: IRect) -> Self {
+        Self {
+            width: area.width() as f32,
+            height: area.height() as f32,
+        }
+    }
+    fn fit(self, scale: f32) -> (Px, Self) {
+        let px = Px(normalize_scale(scale)
+            .min(self.width / PANEL_MIN_W)
+            .min(self.height / 360.0)
+            .max(0.1));
+        let max = Self::SURFACE.width - 2.0 * px.r(SHADOW_MARGIN_X) - 2.0;
+        (
+            px,
+            Self {
+                width: self.width.min(max),
+                height: self.height.min(max),
+            },
+        )
+    }
+}
 
 /// Height of the rail.
 pub const RAIL_H: f32 = 56.0;
@@ -28,7 +62,7 @@ pub const CAPSULE_H: f32 = 40.0;
 /// Space between the capsule and the first ring cell.
 pub const CAPSULE_GAP: f32 = 8.0;
 /// One account on the rail.
-pub const CELL_W: f32 = 44.0;
+pub const CELL_W: f32 = 52.0;
 /// The square a ring is drawn in: the mockup's 40 x 40 viewBox (ring radius
 /// 15, stroke 4, time tick from radius 11 to 19).
 pub const RING_BOX: f32 = 40.0;
@@ -37,16 +71,18 @@ pub const GROUP_GAP: f32 = 12.0;
 /// Diameter of a rank badge.
 pub const BADGE: f32 = 13.0;
 
-pub const HOVER_W: f32 = 300.0;
-pub const HOVER_H: f32 = 172.0;
+pub const HOVER_W: f32 = 362.0;
+pub const HOVER_H: f32 = 208.0;
 /// Gap between the rail and its hover card.
 pub const HOVER_GAP: f32 = 6.0;
 
 /// The panel is never narrower than this, however few accounts there are.
-pub const PANEL_MIN_W: f32 = 528.0;
+pub const PANEL_MIN_W: f32 = 608.0;
+/// Room for three ranks, three exclusion lines, headings, one row and the footer.
+pub const PANEL_MIN_EXTENSION: f32 = 296.0;
 pub const PANEL_PAD: f32 = 16.0;
 pub const QUEUE_ROW_H: f32 = 28.0;
-pub const TABLE_ROW_H: f32 = 32.0;
+pub const TABLE_ROW_H: f32 = 36.0;
 pub const FOOTER_H: f32 = 42.0;
 
 /// Transparent margin around every surface that holds the drop shadow
@@ -104,7 +140,7 @@ pub enum HoverHit {
     #[default]
     None,
     Body,
-    /// "새로고침".
+    /// Primary action (refresh or settings for a manual account).
     Refresh,
 }
 
@@ -113,10 +149,6 @@ pub enum HoverHit {
 struct Px(f32);
 
 impl Px {
-    fn new(scale: f32) -> Px {
-        Px(normalize_scale(scale))
-    }
-
     /// `v` design units in whole pixels.
     fn r(self, v: f32) -> f32 {
         (v * self.0).round()
@@ -186,15 +218,21 @@ pub struct RailLayout {
     pub capsule_title: Rect,
     pub capsule_sub: Rect,
     pub cells: Vec<CellLayout>,
+    /// Additional cells reachable with the wheel on a very large rail.
+    pub overflow: usize,
     /// Hairlines between provider groups.
     pub separators: Vec<Rect>,
 }
 
 /// Lay out the collapsed rail: capsule, then one cell per account in board
 /// order, with a separator wherever the provider changes. The width follows
-/// the number of accounts (528 px for the reference seven in four groups).
+/// the number of accounts, wrapping before the right edge.
 pub fn rail(board: &Board, scale: f32) -> RailLayout {
-    let px = Px::new(scale);
+    rail_in(board, scale, Limits::SURFACE, 0)
+}
+
+pub fn rail_in(board: &Board, scale: f32, limits: Limits, first: usize) -> RailLayout {
+    let (px, limits) = limits.fit(scale);
     let origin_x = px.r(SHADOW_MARGIN_X);
     let origin_y = px.r(SHADOW_MARGIN_TOP);
     let height = px.r(RAIL_H);
@@ -227,40 +265,57 @@ pub fn rail(board: &Board, scale: f32) -> RailLayout {
     let ring = px.r(RING_BOX);
     let unit = ring / RING_BOX;
     let badge = BADGE * unit;
-    let mut x = capsule.right();
-    let mut cells = Vec::with_capacity(board.accounts.len());
+    let pad = px.r(RAIL_PAD);
+    let mut x = capsule.right() + px.r(CAPSULE_GAP);
+    let mut y = origin_y;
+    let mut right = capsule.right();
+    // Reserve room for the queue, footer and at least one table row.
+    let max_rows = ((limits.height - px.r(PANEL_MIN_EXTENSION)) / height)
+        .floor()
+        .max(1.0);
+    let mut cells = Vec::new();
     let mut separators = Vec::new();
-    for (index, account) in board.accounts.iter().enumerate() {
-        if index == 0 {
-            x += px.r(CAPSULE_GAP);
-        } else if board.accounts[index - 1].provider != account.provider {
-            let gap = px.r(GROUP_GAP);
+    let first = first.min(board.accounts.len().saturating_sub(1));
+    for (index, account) in board.accounts.iter().enumerate().skip(first) {
+        let gap = if index != first && board.accounts[index - 1].provider != account.provider {
+            px.r(GROUP_GAP)
+        } else {
+            0.0
+        };
+        if x + gap + cell_w + pad > origin_x + limits.width {
+            if y + height >= origin_y + max_rows * height {
+                break;
+            }
+            x = origin_x + pad;
+            y += height;
+        } else if gap > 0.0 {
             let inset = px.r(12.0);
             separators.push(Rect::new(
                 x + ((gap - px.line()) / 2.0).floor(),
-                origin_y + inset,
+                y + inset,
                 px.line(),
                 height - 2.0 * inset,
             ));
             x += gap;
         }
-        let ring_rect = Rect::new(x + (cell_w - ring) / 2.0, origin_y + px.r(2.0), ring, ring);
+        let ring_rect = Rect::new(x + px.r(2.0), y + px.r(2.0), ring, ring);
         cells.push(CellLayout {
             index,
-            cell: Rect::new(x, origin_y, cell_w, height),
+            cell: Rect::new(x, y, cell_w, height),
             ring: ring_rect,
-            caption: Rect::new(x, origin_y + px.r(42.0), cell_w, px.r(13.0)),
-            // Centre 13 right of and 12.5 above the ring's centre.
-            badge: Rect::new(
-                ring_rect.cx() + 13.0 * unit - badge / 2.0,
-                ring_rect.cy() - 12.5 * unit - badge / 2.0,
-                badge,
-                badge,
-            ),
+            caption: Rect::new(x, y + px.r(42.0), cell_w, px.r(13.0)),
+            // The entire halo clears the outer tip of the time tick.
+            badge: Rect::new(x + cell_w - badge, y + unit, badge, badge),
         });
         x += cell_w;
+        right = right.max(x);
     }
-    let body = Rect::new(origin_x, origin_y, x + px.r(RAIL_PAD) - origin_x, height);
+    let body = Rect::new(
+        origin_x,
+        origin_y,
+        right + pad - origin_x,
+        y + height - origin_y,
+    );
     RailLayout {
         scale: px.0,
         size: surface_size(&body, px),
@@ -271,12 +326,35 @@ pub fn rail(board: &Board, scale: f32) -> RailLayout {
         capsule_chip,
         capsule_title,
         capsule_sub,
+        overflow: board.accounts.len() - cells.len(),
         cells,
         separators,
     }
 }
 
 impl RailLayout {
+    /// Move the entire interactive strip together when expanding left/up.
+    fn translate(&mut self, dx: f32, dy: f32) {
+        for r in [
+            &mut self.body,
+            &mut self.capsule,
+            &mut self.capsule_legend,
+            &mut self.capsule_chip,
+            &mut self.capsule_title,
+            &mut self.capsule_sub,
+        ]
+        .into_iter()
+        .chain(&mut self.separators)
+        {
+            *r = r.offset(dx, dy);
+        }
+        for c in &mut self.cells {
+            for r in [&mut c.cell, &mut c.ring, &mut c.caption, &mut c.badge] {
+                *r = r.offset(dx, dy);
+            }
+        }
+    }
+
     /// What is under the surface pixel (`x`, `y`).
     pub fn hit(&self, x: f32, y: f32) -> Hit {
         if !in_rounded(&self.body, self.radius, x, y) {
@@ -305,7 +383,11 @@ pub struct HoverLayout {
     pub body: Rect,
     pub radius: f32,
     pub chip: Rect,
-    /// Label, plan pill and (right-aligned) age share this line.
+    pub details: Rect,
+    pub pool: Rect,
+    pub extras: Vec<(usize, Rect)>,
+    pub max_scroll: usize,
+    /// Account name (plan and provenance have a separate row).
     pub header: Rect,
     pub long_label: Rect,
     pub long_bar: Rect,
@@ -315,43 +397,81 @@ pub struct HoverLayout {
     pub short_label: Rect,
     pub short_bar: Rect,
     pub short_value: Rect,
+    pub short_reset: Rect,
     /// The forecast sentence (or the status when there is no forecast).
     pub message: Rect,
     pub refresh_button: Rect,
 }
 
-/// Lay out the 300 x 172 hover card.
 pub fn hover_card(scale: f32) -> HoverLayout {
-    let px = Px::new(scale);
+    hover_in(scale, 0, Limits::SURFACE, 0)
+}
+
+/// Keep the action and the primary windows fixed. Long lists of additional
+/// pools scroll in the space between them.
+pub fn hover_in(scale: f32, extras: usize, limits: Limits, scroll: usize) -> HoverLayout {
+    let px = Px(normalize_scale(scale)
+        .min(limits.width / HOVER_W)
+        .min((limits.height - 1.0) / (HOVER_H + if extras > 0 { 34.0 } else { 0.0 }))
+        .max(0.1));
+    let row_h = px.r(34.0);
+    let height = limits.height.min(Limits::SURFACE.height - px.r(50.0));
+    let visible = extras.min(((height - px.r(HOVER_H)) / row_h).floor() as usize);
+    let max_scroll = extras - visible;
+    let first = scroll.min(max_scroll);
     let body = Rect::new(
         px.r(SHADOW_MARGIN_X),
         px.r(SHADOW_MARGIN_TOP),
         px.r(HOVER_W),
-        px.r(HOVER_H),
+        px.r(HOVER_H) + row_h * visible as f32,
     );
     let at = |x: f32, y: f32, w: f32, h: f32| {
         Rect::new(body.x + px.r(x), body.y + px.r(y), px.r(w), px.r(h))
     };
+    let extra_height = row_h * visible as f32;
     HoverLayout {
         scale: px.0,
         size: surface_size(&body, px),
         body,
         radius: px.r(CARD_RADIUS),
-        chip: at(12.0, 12.0, 22.0, 22.0),
-        header: at(41.0, 12.0, 247.0, 22.0),
-        long_label: at(12.0, 44.0, 38.0, 16.0),
-        long_bar: at(54.0, 48.0, 178.0, 8.0),
-        long_value: at(236.0, 44.0, 52.0, 16.0),
-        reset_line: at(54.0, 61.0, 234.0, 15.0),
-        short_label: at(12.0, 83.0, 38.0, 16.0),
-        short_bar: at(54.0, 87.0, 178.0, 8.0),
-        short_value: at(236.0, 83.0, 52.0, 16.0),
-        message: at(12.0, 105.0, 276.0, 18.0),
-        refresh_button: at(12.0, 132.0, 276.0, 28.0),
+        chip: at(12.0, 10.0, 22.0, 22.0),
+        header: at(41.0, 10.0, 309.0, 22.0),
+        details: at(12.0, 33.0, 338.0, 17.0),
+        pool: at(12.0, 51.0, 338.0, 16.0),
+        long_label: at(12.0, 69.0, 116.0, 16.0),
+        long_bar: at(133.0, 73.0, 144.0, 8.0),
+        long_value: at(282.0, 69.0, 68.0, 16.0),
+        reset_line: at(133.0, 86.0, 217.0, 15.0),
+        short_label: at(12.0, 105.0, 116.0, 16.0),
+        short_bar: at(133.0, 109.0, 144.0, 8.0),
+        short_value: at(282.0, 105.0, 68.0, 16.0),
+        short_reset: at(133.0, 122.0, 217.0, 15.0),
+        extras: (0..visible)
+            .map(|i| {
+                (
+                    first + i,
+                    at(12.0, 139.0, 338.0, 34.0).offset(0.0, row_h * i as f32),
+                )
+            })
+            .collect(),
+        max_scroll,
+        message: at(12.0, 143.0, 338.0, 18.0).offset(0.0, extra_height),
+        refresh_button: at(12.0, 168.0, 338.0, 28.0).offset(0.0, extra_height),
     }
 }
 
 impl HoverLayout {
+    pub(crate) fn omit_short(&mut self) {
+        let h = self.short_label.y - self.long_label.y;
+        self.body.h -= h;
+        self.size.h -= h as u32;
+        self.message.y -= h;
+        self.refresh_button.y -= h;
+        for (_, r) in &mut self.extras {
+            r.y -= h;
+        }
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> HoverHit {
         if !in_rounded(&self.body, self.radius, x, y) {
             HoverHit::None
@@ -406,6 +526,7 @@ pub struct QueueRowLayout {
 pub struct TableRowLayout {
     pub index: usize,
     pub row: Rect,
+    pub extra: Option<usize>,
     pub chip: Rect,
     pub name: Rect,
     pub short_bar: Rect,
@@ -440,10 +561,13 @@ pub struct PanelLayout {
     pub dividers: Vec<Rect>,
     pub queue_heading: Rect,
     pub queue_rows: Vec<QueueRowLayout>,
-    /// The "태울 계정 없음" line when nothing is ranked.
+    /// Guidance when nothing is ranked.
     pub queue_empty: Option<Rect>,
     /// The "제외: ..." line.
     pub excluded: Option<Rect>,
+    pub exclusion_lines: Vec<String>,
+    pub scroll: usize,
+    pub max_scroll: usize,
     pub table_head: TableHeadLayout,
     pub table_rows: Vec<TableRowLayout>,
     /// "마지막 갱신 14:18 · 다음 14:26".
@@ -452,12 +576,67 @@ pub struct PanelLayout {
     pub footer_buttons: [Rect; 4],
 }
 
-/// Lay out the expanded panel (528 x 488 for the reference seven accounts
-/// with three ranked). Width follows the rail but is at least
-/// [`PANEL_MIN_W`]; height follows the number of rows.
+/// Wrap complete label/reason pairs. Use a conservative em budget so layout
+/// stays independent of the Windows font collection.
+fn exclusions(board: &Board, width: f32) -> Vec<String> {
+    use burndeck_core::{fmt, Trust};
+    let mut items: Vec<_> = board.excluded().collect();
+    items.sort_by_key(|a| !matches!(a.trust, Trust::SignIn | Trust::RateLimited));
+    let cost = |s: &str| {
+        s.chars()
+            .map(|c| match c {
+                ' ' => 0.35,
+                'a'..='z' | '0'..='9' if !matches!(c, 'm' | 'w') => 0.65,
+                _ => 1.05,
+            })
+            .sum::<f32>()
+    };
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for (i, a) in items.iter().enumerate() {
+        let reason = a.excluded_reason.as_deref().unwrap_or_default();
+        let mut name: String = a.label.chars().take(24).collect();
+        if name.len() < a.label.len() {
+            name.push('…');
+        }
+        let item = format!("{name} {reason}");
+        let prefix = if i == 0 {
+            fmt::EXCLUDED_PREFIX
+        } else {
+            fmt::SEP
+        };
+        let candidate = format!("{line}{prefix}{item}");
+        let more = items.len() - i;
+        let suffix = format!("  외 {more}개");
+        let reserve = if lines.len() == 2 && more > 1 {
+            cost(&suffix)
+        } else {
+            0.0
+        };
+        if !line.is_empty() && cost(&candidate) + reserve > width {
+            if lines.len() == 2 {
+                line.push_str(&suffix);
+                break;
+            }
+            lines.push(line);
+            line = item;
+        } else {
+            line = candidate;
+        }
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines
+}
+
 pub fn panel(board: &Board, scale: f32) -> PanelLayout {
-    let px = Px::new(scale);
-    let rail = rail(board, scale);
+    panel_in(board, rail(board, scale), Limits::SURFACE, 0)
+}
+
+pub fn panel_in(board: &Board, mut rail: RailLayout, limits: Limits, scroll: usize) -> PanelLayout {
+    let px = Px(rail.scale);
+    let (_, limits) = limits.fit(rail.scale);
     let width = rail.body.w.max(px.r(PANEL_MIN_W));
     let left = rail.body.x + px.r(PANEL_PAD);
     let right = rail.body.x + width - px.r(PANEL_PAD);
@@ -468,7 +647,7 @@ pub fn panel(board: &Board, scale: f32) -> PanelLayout {
     dividers.push(Rect::new(rail.body.x, y, width, px.line()));
 
     let queue_heading = Rect::new(left, y + px.r(8.0), content_w, px.r(18.0));
-    y += px.r(26.0);
+    y = queue_heading.bottom();
 
     let row_h = px.r(QUEUE_ROW_H);
     let badge = px.r(16.0);
@@ -503,9 +682,15 @@ pub fn panel(board: &Board, scale: f32) -> PanelLayout {
     } else {
         None
     };
-    let excluded = if board.excluded().next().is_some() {
-        let rect = Rect::new(left, y, content_w, px.r(20.0));
-        y += px.r(20.0);
+    let exclusion_lines = exclusions(board, content_w / (11.0 * px.0));
+    let excluded = if !exclusion_lines.is_empty() {
+        let rect = Rect::new(
+            left,
+            y,
+            content_w,
+            px.r(18.0) * exclusion_lines.len() as f32,
+        );
+        y += rect.h;
         Some(rect)
     } else {
         None
@@ -518,8 +703,8 @@ pub fn panel(board: &Board, scale: f32) -> PanelLayout {
     // Columns. Everything but the name and the weekly bar has a fixed width;
     // those two share what a panel wider than the minimum adds.
     let gap = px.r(8.0);
-    let (short_bar_w, short_value_w) = (px.r(40.0), px.r(36.0));
-    let (long_value_w, reset_w, status_w) = (px.r(34.0), px.r(64.0), px.r(66.0));
+    let (short_bar_w, short_value_w) = (px.r(40.0), px.r(50.0));
+    let (long_value_w, reset_w, status_w) = (px.r(50.0), px.r(74.0), px.r(83.0));
     let bar_gap = px.r(4.0);
     let name_x = left + chip + gap;
     let fixed = (name_x - left)
@@ -563,11 +748,29 @@ pub fn panel(board: &Board, scale: f32) -> PanelLayout {
 
     let table_row_h = px.r(TABLE_ROW_H);
     let bar_h = px.r(8.0);
-    let table_rows = (0..board.accounts.len())
-        .map(|index| {
+    // Flatten the primary and extra rows before slicing the viewport.
+    // A single account can have more pools than fit on one screen.
+    let height_left = limits.height - (y - rail.body.y) - px.r(4.0) - px.r(1.0) - px.r(FOOTER_H);
+    let capacity = (height_left / table_row_h).floor() as usize;
+    let total = board
+        .accounts
+        .iter()
+        .map(|a| 1 + a.extras.len())
+        .sum::<usize>();
+    let max_scroll = total.saturating_sub(capacity);
+    let scroll = scroll.min(max_scroll);
+    let table_rows = board
+        .accounts
+        .iter()
+        .enumerate()
+        .flat_map(|(index, a)| (0..=a.extras.len()).map(move |n| (index, n.checked_sub(1))))
+        .skip(scroll)
+        .take(capacity)
+        .map(|(index, extra)| {
             let bar_y = y + ((table_row_h - bar_h) / 2.0).round();
             let row = TableRowLayout {
                 index,
+                extra,
                 row: Rect::new(
                     left - px.r(8.0),
                     y,
@@ -596,14 +799,15 @@ pub fn panel(board: &Board, scale: f32) -> PanelLayout {
     let button = px.r(28.0);
     let button_gap = px.r(4.0);
     let button_y = y + ((footer_h - button) / 2.0).round();
-    let buttons_w = 4.0 * button + 3.0 * button_gap;
+    let widths = [px.r(109.0), button, button, px.r(114.0)];
+    let buttons_w = widths.iter().sum::<f32>() + 3.0 * button_gap;
     // The icons sit optically flush with the content's right edge.
     let buttons_x = right + px.r(6.0) - buttons_w;
     let footer_buttons = std::array::from_fn(|k| {
         Rect::new(
-            buttons_x + k as f32 * (button + button_gap),
+            buttons_x + widths[..k].iter().sum::<f32>() + k as f32 * button_gap,
             button_y,
-            button,
+            widths[k],
             button,
         )
     });
@@ -611,6 +815,7 @@ pub fn panel(board: &Board, scale: f32) -> PanelLayout {
     y += footer_h;
 
     let body = Rect::new(rail.body.x, rail.body.y, width, y - rail.body.y);
+    rail.size = surface_size(&rail.body, px);
     PanelLayout {
         scale: px.0,
         size: surface_size(&body, px),
@@ -622,6 +827,9 @@ pub fn panel(board: &Board, scale: f32) -> PanelLayout {
         queue_rows,
         queue_empty,
         excluded,
+        exclusion_lines,
+        scroll,
+        max_scroll,
         table_head,
         table_rows,
         footer_text,
@@ -630,12 +838,75 @@ pub fn panel(board: &Board, scale: f32) -> PanelLayout {
 }
 
 impl PanelLayout {
+    /// Called once before drawing and hit testing. The strip keeps the
+    /// collapsed anchor even when the wider panel extends to the left.
+    pub fn position_header(&mut self, dx: f32, above: bool) {
+        if !above {
+            self.rail.translate(dx, 0.0);
+            return;
+        }
+        let h = self.rail.body.h;
+        self.rail.translate(dx, self.body.h - h);
+        let up = |r: &mut Rect| r.y -= h;
+        for r in &mut self.dividers {
+            up(r);
+        }
+        self.dividers[0].y = self.rail.body.y - self.dividers[0].h;
+        up(&mut self.queue_heading);
+        for q in &mut self.queue_rows {
+            for r in [
+                &mut q.row,
+                &mut q.badge,
+                &mut q.chip,
+                &mut q.name,
+                &mut q.note,
+            ] {
+                up(r);
+            }
+        }
+        if let Some(r) = &mut self.queue_empty {
+            up(r);
+        }
+        if let Some(r) = &mut self.excluded {
+            up(r);
+        }
+        let head = &mut self.table_head;
+        for r in [
+            &mut head.name,
+            &mut head.short,
+            &mut head.long,
+            &mut head.reset,
+            &mut head.status,
+        ] {
+            up(r);
+        }
+        for t in &mut self.table_rows {
+            for r in [
+                &mut t.row,
+                &mut t.chip,
+                &mut t.name,
+                &mut t.short_bar,
+                &mut t.short_value,
+                &mut t.long_bar,
+                &mut t.long_value,
+                &mut t.reset,
+                &mut t.status,
+            ] {
+                up(r);
+            }
+        }
+        up(&mut self.footer_text);
+        for r in &mut self.footer_buttons {
+            up(r);
+        }
+    }
+
     /// What is under the surface pixel (`x`, `y`).
     pub fn hit(&self, x: f32, y: f32) -> Hit {
         if !in_rounded(&self.body, self.radius, x, y) {
             return Hit::None;
         }
-        if y < self.rail.body.bottom() {
+        if y >= self.rail.body.y && y < self.rail.body.bottom() {
             return match self.rail.hit(x, y) {
                 // The header's own rounded corners do not apply here.
                 Hit::None => Hit::Body,
@@ -705,17 +976,20 @@ mod tests {
     }
 
     #[test]
-    fn reference_rail_is_528_by_56() {
+    fn reference_rail_keeps_room_for_badges() {
         let board = demo::board(Variant::Mockup);
         let l = rail(&board, 1.0);
-        assert_eq!((l.body.w, l.body.h), (528.0, 56.0));
+        assert_eq!((l.body.w, l.body.h), (584.0, 56.0));
         assert_eq!((l.body.x, l.body.y), (24.0, 16.0));
-        assert_eq!(l.size, Size { w: 576, h: 104 });
+        assert_eq!(l.size, Size { w: 632, h: 104 });
         assert_eq!(l.radius, 16.0);
         assert_eq!(l.cells.len(), 7);
         // Claude | Codex | Gemini | Grok.
         assert_eq!(l.separators.len(), 3);
-        assert!(l.cells.iter().all(|c| c.cell.w == 44.0 && c.ring.w == 40.0));
+        assert!(l
+            .cells
+            .iter()
+            .all(|c| c.cell.w == CELL_W && c.ring.w == 40.0));
         assert_eq!((l.capsule.w, l.capsule.h), (160.0, 40.0));
         // The mockup's 40 px ring box sits 2 px below the rail's top, the
         // caption line directly under it.
@@ -723,8 +997,8 @@ mod tests {
         assert_eq!(l.cells[0].caption.y, l.cells[0].ring.bottom());
 
         let l2 = rail(&board, 2.0);
-        assert_eq!((l2.body.w, l2.body.h), (1056.0, 112.0));
-        assert_eq!(l2.size, Size { w: 1152, h: 208 });
+        assert_eq!((l2.body.w, l2.body.h), (1168.0, 112.0));
+        assert_eq!(l2.size, Size { w: 1264, h: 208 });
     }
 
     #[test]
@@ -799,9 +1073,9 @@ mod tests {
             .count();
         assert_eq!(
             rail(&ten, 1.0).body.w,
-            8.0 + 160.0 + 8.0 + 440.0 + 12.0 * (groups as f32 - 1.0) + 8.0
+            8.0 + 160.0 + 8.0 + 520.0 + 12.0 * (groups as f32 - 1.0) + 8.0
         );
-        assert_eq!(rail(&demo::board_with_accounts(1), 1.0).body.w, 228.0);
+        assert_eq!(rail(&demo::board_with_accounts(1), 1.0).body.w, 236.0);
         assert_eq!(rail(&demo::board_with_accounts(0), 1.0).body.w, 176.0);
     }
 
@@ -833,10 +1107,10 @@ mod tests {
     }
 
     #[test]
-    fn hover_card_is_300_by_172_and_nothing_overlaps() {
+    fn hover_card_fits_labeled_bars_and_plan() {
         let l = hover_card(1.0);
-        assert_eq!((l.body.w, l.body.h), (300.0, 172.0));
-        assert_eq!(l.size, Size { w: 348, h: 220 });
+        assert_eq!((l.body.w, l.body.h), (362.0, 208.0));
+        assert_eq!(l.size, Size { w: 410, h: 256 });
         assert_eq!(l.radius, 12.0);
         for scale in SCALES {
             let l = hover_card(scale);
@@ -844,6 +1118,9 @@ mod tests {
             let rects = [
                 ("chip", l.chip),
                 ("header", l.header),
+                ("details", l.details),
+                ("pool", l.pool),
+                ("short reset", l.short_reset),
                 ("long label", l.long_label),
                 ("long bar", l.long_bar),
                 ("long value", l.long_value),
@@ -934,11 +1211,11 @@ mod tests {
     }
 
     #[test]
-    fn reference_panel_is_528_by_488() {
+    fn reference_panel_has_room_for_wrapped_exclusions() {
         let board = demo::board(Variant::Mockup);
         let l = panel(&board, 1.0);
-        assert_eq!((l.body.w, l.body.h), (528.0, 488.0));
-        assert_eq!(l.size, Size { w: 576, h: 536 });
+        assert_eq!(l.body.w, PANEL_MIN_W);
+        assert!(l.body.h > 488.0);
         assert_eq!(l.queue_rows.len(), 3);
         assert_eq!(l.table_rows.len(), 7);
         assert!(l.excluded.is_some() && l.queue_empty.is_none());
@@ -951,7 +1228,7 @@ mod tests {
             .collect();
         assert_eq!(ranks, [Some(1), Some(2), Some(3)]);
         assert_eq!(l.rail, rail(&board, 1.0));
-        assert_eq!(panel(&board, 2.0).body.h, 976.0);
+        assert_eq!(panel(&board, 2.0).body.h, 2.0 * l.body.h);
     }
 
     #[test]
@@ -968,7 +1245,11 @@ mod tests {
                 assert_whole_pixels(&[("body", l.body)], &context);
                 assert!(l.body.w >= (PANEL_MIN_W * scale).round(), "{context}");
                 assert!(l.body.w >= l.rail.body.w, "{context}");
-                assert_eq!(l.table_rows.len(), n, "{context}");
+                assert_eq!(
+                    l.table_rows.len(),
+                    n + board.accounts.iter().map(|a| a.extras.len()).sum::<usize>(),
+                    "{context}"
+                );
                 assert_eq!(l.queue_rows.len(), board.ranked().len(), "{context}");
                 assert_eq!(
                     l.queue_empty.is_some(),
@@ -1043,7 +1324,7 @@ mod tests {
         assert!(ten.body.h > seven.body.h);
         // One account: the panel keeps its minimum width.
         let one = panel(&demo::board_with_accounts(1), 1.0);
-        assert_eq!(one.body.w, 528.0);
+        assert_eq!(one.body.w, PANEL_MIN_W);
         assert!(one.rail.body.w < one.body.w);
     }
 
@@ -1136,6 +1417,81 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn panel_scrolls_whole_rows_inside_the_work_area() {
+        for n in [10, 32, 182, 1000] {
+            let mut board = demo::board(Variant::Ten);
+            board.accounts.resize(n, board.accounts[6].clone());
+            for (w, h, scale) in [
+                (1920, 1000, 2.0),
+                (1366, 768, 1.5),
+                (1280, 680, 3.0),
+                (1920, 1200, 1.0),
+                (800, 540, 2.0),
+            ] {
+                let limits = Limits::work(IRect::new(-w, -50, 0, h - 50));
+                let strip = rail_in(&board, scale, limits, 0);
+                assert!(strip.body.w <= limits.width && strip.body.h <= limits.height);
+                assert_eq!(strip.cells.len() + strip.overflow, n);
+                let mut panel = panel_in(&board, strip.clone(), limits, usize::MAX);
+                assert!(panel.body.h <= limits.height && panel.body.w <= limits.width);
+                assert!(panel.size.w <= 8192 && panel.size.h <= 8192);
+                assert_eq!(panel.table_rows.last().unwrap().index, n - 1);
+                assert_eq!(panel.scroll, panel.max_scroll);
+                panel.position_header(0.0, true);
+                assert_eq!(panel.rail.body.bottom(), panel.body.bottom());
+                for c in &strip.cells {
+                    let y = c.ring.cy() + panel.body.h - strip.body.h;
+                    assert_eq!(panel.hit(c.ring.cx(), y), Hit::Ring(c.index));
+                }
+                for (i, r) in panel.footer_buttons.iter().enumerate() {
+                    assert!(panel.body.contains_rect(r) && r.bottom() < panel.rail.body.y);
+                    assert_eq!(
+                        panel.hit(r.cx(), r.cy()),
+                        Hit::FooterButton(FooterButton::ALL[i])
+                    );
+                }
+                let rects = panel_rects(&panel);
+                assert_inside(&panel.body, &rects, "up");
+                assert_disjoint(&rects, "up");
+            }
+        }
+    }
+
+    #[test]
+    fn pool_rows_and_exclusions_survive_overflow() {
+        let mut board = demo::board(Variant::Ten);
+        let p = panel(&board, 1.0);
+        let extras: Vec<_> = p
+            .table_rows
+            .iter()
+            .filter_map(|r| Some((r.index, r.extra?)))
+            .collect();
+        assert_eq!(extras, [(0, 0), (5, 0), (5, 1)]);
+        board.accounts.resize(80, board.accounts[6].clone());
+        let p = panel(&board, 1.0);
+        let lines = exclusions(&board, 50.0);
+        assert!(lines[0].contains("Grok") && lines[0].contains("Gemini Lab"));
+        assert_eq!(lines.len(), 3);
+        assert!(lines[2].contains("외 "));
+        assert_eq!(p.table_rows.len(), 83);
+        let card = hover_in(
+            2.0,
+            80,
+            Limits {
+                width: 900.0,
+                height: 600.0,
+            },
+            usize::MAX,
+        );
+        assert!(card.body.h <= 600.0 && card.body.contains_rect(&card.refresh_button));
+        assert_eq!(card.extras.last().unwrap().0, 79);
+        assert!(card
+            .extras
+            .iter()
+            .all(|(_, r)| r.bottom() <= card.message.y));
     }
 
     #[test]

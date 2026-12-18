@@ -367,7 +367,10 @@ fn statusline_spend_limit_becomes_a_scoped_monthly_window() {
     assert_eq!(percent(&r, MONTH_MIN), Some(62.8));
     assert_eq!(w.scope.as_deref(), Some(SCOPE_SPEND));
     let on_disk = fs::read_to_string(snapshot_path(&t.data(), "acct-gw")).unwrap();
-    assert!(!on_disk.contains("314"), "no money amounts on disk");
+    assert!(
+        !on_disk.contains("314.12") && !on_disk.contains("used_usd"),
+        "no money amounts on disk"
+    );
 }
 
 #[test]
@@ -549,12 +552,37 @@ fn statusline_capture_is_fast() {
 }
 
 #[test]
+fn concurrent_captures_keep_all_windows_and_marks_and_isolate_profiles() {
+    let t = Temp::new("parallel");
+    let ctx = t.ctx();
+    let mut a = account("same");
+    std::thread::scope(|scope| {
+        for i in 0..20 {
+            let ctx = &ctx;
+            scope.spawn(move || {
+                let input=json!({"session_id":format!("s{i}"),"rate_limits":{(format!("seven_day_pool{i}")):{"used_percentage":8}}});
+                assert!(statusline_capture("same",&input.to_string(),ctx).written);
+            });
+        }
+    });
+    assert_eq!(bound_snapshot(&a, &ctx).unwrap().unwrap().windows.len(), 20);
+    let marks: CaptureState = store::read_json(&side_path(&ctx.data_dir, "same", "capture"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(marks.sessions.len(), 20);
+    a.config_dir = Some("~/.claude-b".into());
+    assert!(bound_snapshot(&a, &ctx).unwrap().is_none());
+    assert!(capture_for(&a, &doc("s", 1, both(1.0, R5, 2.0, R7)), &ctx).written);
+    assert_eq!(bound_snapshot(&a, &ctx).unwrap().unwrap().windows.len(), 2);
+}
+
+#[test]
 fn statusline_text_edge_cases() {
     assert_eq!(statusline_text(None, None, NOW), "[Claude]");
     assert_eq!(statusline_text(Some("  "), None, NOW), "[Claude]");
     assert_eq!(
         statusline_text(Some("Fa\nble\u{1b}[31m"), None, NOW),
-        "[Fable[31m]",
+        "[Claude]",
         "no line break or escape character reaches the terminal"
     );
     let reading = Reading::new(SourceKind::Official, METHOD_STATUSLINE, NOW)
@@ -572,14 +600,14 @@ fn statusline_text_edge_cases() {
 fn statusline_command_uses_forward_slashes() {
     assert_eq!(
         statusline_command(Path::new(r"C:\Tools\burndeck.exe"), "claude-b"),
-        "C:/Tools/burndeck.exe statusline --account claude-b"
+        "C:/'Tools/burndeck.exe' statusline --account claude-b"
     );
     assert_eq!(
         statusline_command(
             Path::new(r"C:\Program Files\burndeck\burndeck.exe"),
             "claude"
         ),
-        "\"C:/Program Files/burndeck/burndeck.exe\" statusline --account claude"
+        "C:/'Program Files/burndeck/burndeck.exe' statusline --account claude"
     );
 }
 
@@ -594,7 +622,7 @@ fn the_configured_statusline_command_is_read_per_config_folder() {
     let ctx = t.ctx();
     assert_eq!(
         configured_statusline_command(&account("claude-a"), &ctx).as_deref(),
-        Some("~/.claude/statusline.sh")
+        Some(" ~/.claude/statusline.sh ")
     );
     let mut b = account("claude-b");
     b.config_dir = Some(r"~\.claude-b".to_string());
@@ -1140,6 +1168,7 @@ fn official_uses_the_kept_auth_status_for_plan_and_sign_in() {
     let a = account("claude-a");
     let keep = |id: &str, status: AuthStatus| {
         let state = CliState {
+            fingerprint: Some(t.ctx().fingerprint(&a)),
             auth: Some(status),
             usage_rate_limited_at: None,
         };
@@ -1332,6 +1361,7 @@ fn a_known_logout_is_not_hidden_by_a_weaker_error() {
     };
     let keep = |rate_limited_at: Option<EpochSecs>| {
         let state = CliState {
+            fingerprint: Some(t.ctx().fingerprint(&a)),
             auth: Some(logged_out.clone()),
             usage_rate_limited_at: rate_limited_at,
         };
@@ -1440,14 +1470,56 @@ fn reply(status: u16, body: &[u8]) -> Result<OauthReply, HttpError> {
 /// A CLI state file with the real cache block, fetched at `fetched_at`.
 fn cache_file(fetched_at: EpochSecs) -> String {
     let mut block = fixture(CACHED)["cachedUsageUtilization"].clone();
+    block["accountUuid"] = json!("00000000-0000-0000-0000-000000000000");
     block["fetchedAtMs"] = json!(fetched_at * 1000 + 466);
     json!({
         "numStartups": 12,
         "userID": "fake-user-id",
+        "oauthAccount": {"accountUuid": block["accountUuid"]},
         "cachedUsageUtilization": block,
         "projects": {}
     })
     .to_string()
+}
+
+#[test]
+fn cache_requires_matching_login_and_never_returns_its_identifier() {
+    let t = Temp::new("cache-id");
+    let mut file = fixture(&cache_file(NOW));
+    let dir = t.home().join(".claude");
+    t.write("home/.claude/.credentials.json", r#"{"claudeAiOauth":{}}"#);
+    for id in [Value::Null, json!(""), json!("different")] {
+        file["oauthAccount"]["accountUuid"] = id;
+        assert!(cached_usage(&t.write("state", &file.to_string()), &dir).is_err());
+    }
+    t.credentials(".claude", Some(NOW - DAY), &["user:profile"]);
+    let reading = cached_usage(&t.write("state", &cache_file(NOW)), &dir).unwrap();
+    assert!(!serde_json::to_string(&reading)
+        .unwrap()
+        .contains("00000000-0000"));
+    file["oauthAccount"]["accountUuid"] = json!("different");
+    file["cachedUsageUtilization"]["accountUuid"] = json!("different");
+    assert!(cached_usage(&t.write("state", &file.to_string()), &dir).is_err());
+}
+
+#[test]
+fn identities_are_filtered_before_display_and_storage() {
+    let t = Temp::new("metadata");
+    for value in [
+        "user@example.invalid",
+        "123456789",
+        "deadbeef012345",
+        "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz",
+    ] {
+        assert!(plan_label(Some(value), None).is_none());
+        let input = json!({"model":{"display_name":value},"rate_limits":{
+            (format!("seven_day_{value}")):{"used_percentage":37},"five_hour":{"used_percentage":24}}});
+        let capture = statusline_capture("test", &input.to_string(), &t.ctx());
+        assert!(!capture.text.contains(value));
+        assert!(!String::from_utf8(t.snapshot_bytes("test"))
+            .unwrap()
+            .contains(value));
+    }
 }
 
 #[test]
@@ -1654,7 +1726,7 @@ fn claude_cache_block_live() {
         fs::metadata(&file).map(|m| m.len()).ok()
     );
     let started = std::time::Instant::now();
-    let result = cached_usage(&file);
+    let result = cached_usage(&file, &login_dir(&a, &ctx));
     println!("read in {:?}", started.elapsed());
     match result {
         Ok(reading) => {

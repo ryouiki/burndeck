@@ -131,7 +131,7 @@ impl StoredLogin {
         }
         let expiring = self
             .expires_at
-            .is_some_and(|t| t.saturating_sub(now) < CLI_RENEWAL_MARGIN_SECS);
+            .is_none_or(|t| t.saturating_sub(now) < CLI_RENEWAL_MARGIN_SECS);
         let stale = self
             .last_refresh
             .is_some_and(|t| now.saturating_sub(t) >= CLI_RENEWAL_AFTER_SECS);
@@ -453,7 +453,7 @@ impl Pool<'_> {
     fn finish(&self, window: UsageWindow) -> UsageWindow {
         let mut window = window;
         if let Some(name) = self.name.or(self.scope) {
-            window.label = format!("{name} {}", window.label);
+            window.label = burndeck_core::model::safe_label(format!("{name} {}", window.label));
         }
         match self.scope {
             Some(scope) => window.with_scope(scope),
@@ -565,6 +565,9 @@ fn unofficial_with(
         Err(error) if error.class == FetchErrorClass::RateLimited => return first,
         _ => {}
     }
+    if ctx.children.cancelled() {
+        return first;
+    }
     match rollout_usage(home) {
         Ok(reading) if reading.is_usable() => Ok(reading),
         _ => first,
@@ -598,16 +601,16 @@ fn wham_credentials(home: &Path, now: EpochSecs) -> Result<WhamCredentials, Fetc
         .and_then(|t| t.access_token.clone())
         .filter(|t| !t.is_empty())
         .ok_or_else(|| FetchError::sign_in("no ChatGPT access token in the stored login"))?;
-    if util::jwt_exp(&access_token).is_some_and(|exp| util::is_expired(exp, now)) {
-        return Err(FetchError::expired(
-            "stored access token expired; run codex once",
-        ));
-    }
     // Header values must be plain printable ASCII; anything else is not a
     // token this endpoint would accept.
     let plain = |s: &str| s.bytes().all(|b| b.is_ascii_graphic());
     if !plain(&access_token) {
         return Err(FetchError::sign_in("stored access token is malformed"));
+    }
+    if util::jwt_exp(&access_token).is_none_or(|exp| util::is_expired(exp, now)) {
+        return Err(FetchError::expired(
+            "stored access token expired; run codex once",
+        ));
     }
     Ok(WhamCredentials {
         access_token,
@@ -638,7 +641,7 @@ fn send_wham(credentials: &WhamCredentials, ctx: &Ctx) -> Result<WhamReply, Http
     if let Some(id) = credentials.account_id.as_deref() {
         request = request.header("chatgpt-account-id", id);
     }
-    let response = request.send()?;
+    let response = request.send_in(&ctx.children)?;
     Ok(WhamReply {
         status: response.status,
         is_json: response.is_json(),
@@ -1355,8 +1358,8 @@ mod tests {
             ..fresh
         }
         .renewal_due(NOW));
-        // Unknown facts do not block.
-        assert!(!StoredLogin {
+        // An unreadable expiry cannot establish validity.
+        assert!(StoredLogin {
             expires_at: None,
             last_refresh: None,
             ..fresh
@@ -1486,6 +1489,20 @@ mod tests {
     #[test]
     fn expired_token_is_refused_before_any_request() {
         let home = TempHome::new("expired");
+        for claims in ["{}", r#"{"exp":0}"#, r#"{"exp":915148800}"#] {
+            let jwt = util::fake_jwt(claims);
+            std::fs::write(
+                home.0.join("auth.json"),
+                serde_json::json!({"tokens":{"access_token":jwt}}).to_string(),
+            )
+            .unwrap();
+            assert_eq!(
+                wham_usage(&home.0, &home.ctx(), &no_network)
+                    .unwrap_err()
+                    .class,
+                FetchErrorClass::Expired
+            );
+        }
         home.auth(NOW + 30, "2026-12-10T18:00:00Z"); // inside the safety margin
         let e = wham_usage(&home.0, &home.ctx(), &no_network).unwrap_err();
         assert_eq!(e.class, FetchErrorClass::Expired);

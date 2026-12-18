@@ -204,6 +204,8 @@ impl Sample {
 #[derive(Serialize)]
 struct LineOut<'a> {
     id: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fingerprint: Option<u64>,
     #[serde(flatten)]
     sample: &'a Sample,
 }
@@ -211,6 +213,8 @@ struct LineOut<'a> {
 #[derive(Deserialize)]
 struct LineIn {
     id: String,
+    #[serde(default)]
+    fingerprint: Option<u64>,
     #[serde(flatten)]
     sample: Sample,
 }
@@ -225,11 +229,21 @@ struct LineIn {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct History {
     by_account: BTreeMap<String, Vec<Sample>>,
+    fingerprints: BTreeMap<String, u64>,
 }
 
 impl History {
     pub fn new() -> Self {
         History::default()
+    }
+
+    /// Start a new series if an alias has changed identity, including
+    /// legacy samples with no provable origin. Returns the number removed.
+    pub fn bind(&mut self, id: &str, fingerprint: u64) -> usize {
+        if self.fingerprints.insert(id.to_owned(), fingerprint) == Some(fingerprint) {
+            return 0;
+        }
+        self.by_account.remove(id).map_or(0, |v| v.len())
     }
 
     /// Samples of one account, oldest first. Empty for an unknown id.
@@ -290,6 +304,22 @@ impl History {
     ) -> Option<Sample> {
         let sample = Sample::from_reading(reading, primary_scope)?;
         self.record(id, sample).then_some(sample)
+    }
+
+    /// Apply the same age bounds as pruning before admitting a new reading.
+    pub fn record_recent(
+        &mut self,
+        id: &str,
+        reading: &Reading,
+        scope: Option<&str>,
+        now: EpochSecs,
+    ) -> Option<Sample> {
+        if !(now.saturating_sub(RETENTION_SECS)..=now.saturating_add(FUTURE_TOLERANCE_SECS))
+            .contains(&reading.as_of)
+        {
+            return None;
+        }
+        self.record_reading(id, reading, scope)
     }
 
     /// Drop samples older than [`RETENTION_SECS`] and samples dated more
@@ -378,6 +408,11 @@ impl History {
             let Some(used) = clamp_unit(entry.sample.used) else {
                 continue;
             };
+            if let Some(key) = entry.fingerprint {
+                history.bind(&entry.id, key);
+            } else if history.fingerprints.contains_key(&entry.id) {
+                continue;
+            }
             history
                 .by_account
                 .entry(entry.id)
@@ -399,7 +434,7 @@ impl History {
         let mut out = String::new();
         for (id, list) in &self.by_account {
             for sample in list {
-                out.push_str(&sample_line(id, sample));
+                out.push_str(&sample_line(id, sample, self.fingerprints.get(id).copied()));
             }
         }
         out
@@ -413,9 +448,14 @@ impl History {
     }
 }
 
-fn sample_line(id: &str, sample: &Sample) -> String {
+fn sample_line(id: &str, sample: &Sample, fingerprint: Option<u64>) -> String {
     // A struct of an i64, an f64 and strings cannot fail to serialise.
-    let mut line = serde_json::to_string(&LineOut { id, sample }).unwrap_or_default();
+    let mut line = serde_json::to_string(&LineOut {
+        id,
+        sample,
+        fingerprint,
+    })
+    .unwrap_or_default();
     line.push('\n');
     line
 }
@@ -425,6 +465,15 @@ fn sample_line(id: &str, sample: &Sample) -> String {
 /// crash tore the last line), one is written first so the new sample starts
 /// on its own line.
 pub fn append_sample(path: &Path, id: &str, sample: &Sample) -> Result<(), StoreError> {
+    append_bound_sample(path, id, sample, None)
+}
+
+pub fn append_bound_sample(
+    path: &Path,
+    id: &str,
+    sample: &Sample,
+    fingerprint: Option<u64>,
+) -> Result<(), StoreError> {
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
             fs::create_dir_all(dir)?;
@@ -444,7 +493,7 @@ pub fn append_sample(path: &Path, id: &str, sample: &Sample) -> Result<(), Store
             line.push('\n');
         }
     }
-    line.push_str(&sample_line(id, sample));
+    line.push_str(&sample_line(id, sample, fingerprint));
     file.write_all(line.as_bytes())?;
     Ok(())
 }
@@ -657,6 +706,21 @@ mod tests {
         let blank = Reading::new(SourceKind::Official, "x", NOW + 600)
             .with_window(UsageWindow::new("주간", Some(WEEK)));
         assert_eq!(h.record_reading("a", &blank, None), None);
+    }
+
+    #[test]
+    fn old_readings_cannot_repopulate_history_and_alias_changes_clear_it() {
+        let mut h = History::new();
+        h.bind("a", 1);
+        let mut r = Reading::new(SourceKind::Official, "test", NOW - 90 * time::DAY)
+            .with_window(UsageWindow::from_percent("주간", Some(WEEK), 30.0));
+        assert!(h.record_recent("a", &r, None, NOW).is_none());
+        r.as_of = NOW - RETENTION_SECS;
+        h.record_recent("a", &r, None, NOW).unwrap();
+        let mut restored = History::from_jsonl(&h.to_jsonl());
+        assert_eq!(restored, h);
+        assert_eq!(restored.bind("a", 2), 1);
+        assert!(restored.is_empty());
     }
 
     #[test]

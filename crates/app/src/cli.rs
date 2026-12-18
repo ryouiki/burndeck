@@ -3,7 +3,7 @@
 //! ```text
 //! burndeck                          the rail, on this machine's data
 //! burndeck doctor
-//! burndeck fetch [--account <id>] [--source official|unofficial] [--json]
+//! burndeck fetch [--account <id>] [--source official|unofficial] [--json] [--force]
 //! burndeck statusline --account <id> [--chain <command>]
 //! burndeck claude-setup --config-dir <dir> --account <id> [--apply]
 //! burndeck --demo [variant]         the rail, on demo data
@@ -47,11 +47,13 @@ pub enum Command {
     Statusline {
         account: String,
         chain: Option<String>,
+        profile: Option<u64>,
     },
     Fetch {
         account: Option<String>,
         source: Option<SourcePref>,
         json: bool,
+        force: bool,
     },
     ClaudeSetup {
         config_dir: String,
@@ -82,8 +84,8 @@ pub const USAGE: &str = "\
 사용법:
   burndeck                       레일 실행 (이미 실행 중이면 그 레일을 보여 줌)
   burndeck doctor                CLI 설치, 로그인과 Claude 스냅샷 점검
-  burndeck fetch [--account <id>] [--source official|unofficial] [--json]
-                                 계정별 사용량을 한 번 조회
+  burndeck fetch [--account <id>] [--source official|unofficial] [--json] [--force]
+                                 계정별 사용량을 한 번 조회 (--force로 대기 시간 무시)
   burndeck statusline --account <id> [--chain \"<명령>\"]
                                  Claude 상태줄 입력 저장 및 출력
   burndeck claude-setup --config-dir <폴더> --account <id> [--apply]
@@ -122,7 +124,8 @@ fn choice<T>(flag: &str, text: &str, parsed: Option<T>, allowed: &str) -> Result
 
 fn subcommand(name: &str, mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     let (mut account, mut source, mut config_dir, mut chain) = (None, None, None, None);
-    let (mut json, mut apply) = (false, false);
+    let mut profile = None;
+    let (mut json, mut apply, mut force) = (false, false, false);
     while let Some(flag) = args.next() {
         match (name, flag.as_str()) {
             (_, "--help" | "-h") => return Ok(Command::Help),
@@ -144,7 +147,18 @@ fn subcommand(name: &str, mut args: impl Iterator<Item = String>) -> Result<Comm
                     _ => return Err("--source는 official 또는 unofficial입니다.".into()),
                 });
             }
+            ("fetch", "--force") if !force => force = true,
             ("fetch", "--json") if !json => json = true,
+            ("statusline", "--profile") if profile.is_none() => {
+                let key = value(&mut args, &flag)?;
+                profile = Some(setup::parse_key(&key).ok_or("설정 폴더 표시가 잘못되었습니다.")?);
+            }
+            ("statusline", "--chain-hex") if chain.is_none() => {
+                chain = Some(
+                    setup::decode(&value(&mut args, &flag)?)
+                        .ok_or("상태줄 명령을 읽을 수 없습니다.")?,
+                );
+            }
             ("statusline", "--chain") if chain.is_none() => chain = Some(value(&mut args, &flag)?),
             ("claude-setup", "--config-dir") if config_dir.is_none() => {
                 let dir = value(&mut args, &flag)?;
@@ -163,10 +177,12 @@ fn subcommand(name: &str, mut args: impl Iterator<Item = String>) -> Result<Comm
             account,
             source,
             json,
+            force,
         },
         "statusline" => Command::Statusline {
             account: account.ok_or(required)?,
             chain,
+            profile,
         },
         "claude-setup" => Command::ClaudeSetup {
             config_dir: config_dir.ok_or("--config-dir 뒤에 폴더가 필요합니다.")?,
@@ -327,6 +343,11 @@ mod tests {
     #[test]
     fn collector_commands_require_valid_local_aliases_and_explicit_sources() {
         assert_eq!(parse_str(&["doctor"]), Ok(Command::Doctor));
+        assert!(matches!(
+            parse_str(&["fetch", "--force"]),
+            Ok(Command::Fetch { force: true, .. })
+        ));
+        assert!(parse_str(&["fetch", "--force", "--force"]).is_err());
         assert_eq!(parse_str(&["--version"]), Ok(Command::Version));
         assert_eq!(
             parse_str(&[
@@ -340,6 +361,7 @@ mod tests {
             Ok(Command::Fetch {
                 account: Some("claude-a".into()),
                 source: Some(SourcePref::Unofficial),
+                force: false,
                 json: true
             })
         );
@@ -347,6 +369,7 @@ mod tests {
             parse_str(&["statusline", "--chain", "echo hi", "--account", "claude-b"]),
             Ok(Command::Statusline {
                 account: "claude-b".into(),
+                profile: None,
                 chain: Some("echo hi".into())
             })
         );

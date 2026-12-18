@@ -403,6 +403,9 @@ fn display_name(group: &str) -> &str {
 }
 
 fn slug(raw: &str) -> String {
+    if !burndeck_core::model::safe_metadata(raw) {
+        return String::new();
+    }
     let mut out = String::new();
     for c in raw.chars() {
         if c.is_ascii_alphanumeric() {

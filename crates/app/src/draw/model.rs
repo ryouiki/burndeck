@@ -3,7 +3,77 @@
 //! go. The numbers themselves are the board's; nothing is recomputed here.
 
 use burndeck_core::board::{AccountView, CaptionKind, WindowView};
-use burndeck_core::{Band, Trust};
+use burndeck_core::{fmt, Band, Board, Trust};
+
+pub fn empty_title(board: &Board) -> &'static str {
+    if board.accounts.is_empty() {
+        "연결된 계정 없음"
+    } else if board
+        .accounts
+        .iter()
+        .any(|a| a.trust == Trust::Unknown && a.last_attempt.is_none() && a.as_of.is_none())
+    {
+        "사용량 조회 중"
+    } else {
+        "지금 추천할 계정 없음"
+    }
+}
+
+/// The most constrained extra is a warning only. The primary gauge, rank
+/// and recommendation always use the board's selection.
+pub fn satellite(a: &AccountView) -> Option<&WindowView> {
+    let primary = a.long.as_ref()?.used?;
+    a.extras
+        .iter()
+        .filter_map(|w| Some((w, w.used?)))
+        .filter(|(_, u)| *u > primary)
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(w, _)| w)
+}
+
+pub fn estimated_long(a: &AccountView) -> bool {
+    a.long.as_ref().is_some_and(|w| w.estimated)
+}
+
+pub fn has_estimate(a: &AccountView) -> bool {
+    estimated_long(a) || a.short.as_ref().is_some_and(|w| w.estimated)
+}
+
+/// Preserve the board's wording while marking quantities based on a reset
+/// that we have yet to observe.
+pub fn qualified<'a>(a: &AccountView, text: &'a str) -> std::borrow::Cow<'a, str> {
+    if !estimated_long(a) || text.contains(fmt::ESTIMATED) {
+        text.into()
+    } else if text.contains(fmt::NOT_STARTED) {
+        text.replace(fmt::NOT_STARTED, fmt::ESTIMATED).into()
+    } else {
+        format!("{} {text}", fmt::ESTIMATED).into()
+    }
+}
+
+pub fn rail_caption(a: &AccountView) -> &str {
+    if has_estimate(a) && a.caption_kind != CaptionKind::Lock {
+        fmt::ESTIMATED
+    } else if a.caption_compact.is_empty() {
+        &a.caption
+    } else {
+        &a.caption_compact
+    }
+}
+
+pub fn extra_gauge(a: &AccountView, w: &WindowView) -> Gauge {
+    let texture = texture_for(a.trust, Some(w));
+    if texture == Texture::Dotted {
+        return Gauge::NO_VALUE;
+    }
+    Gauge {
+        texture,
+        used: unit(w.used),
+        elapsed: tick(w),
+        counts: matches!(a.trust, Trust::Live | Trust::Stale),
+        ..Gauge::NO_VALUE
+    }
+}
 
 /// Usage below this fraction draws no arc at all (a real 0 % is an empty
 /// solid track).
@@ -104,7 +174,7 @@ fn texture_for(trust: Trust, window: Option<&WindowView>) -> Texture {
 /// The long (weekly / monthly) window: the outer ring and the wide bars.
 pub fn long_gauge(account: &AccountView) -> Gauge {
     let window = account.long.as_ref();
-    let texture = texture_for(account.trust, window);
+    let texture = window.map_or(Texture::Dotted, |w| texture_for(account.trust, Some(w)));
     let Some(window) = window.filter(|_| texture != Texture::Dotted) else {
         return Gauge {
             texture,
@@ -129,6 +199,48 @@ pub fn long_gauge(account: &AccountView) -> Gauge {
         violet,
         counts: matches!(account.trust, Trust::Live | Trust::Stale),
     }
+}
+
+/// Sub-pixel stops keep the rail stable between minute ticks. Use the
+/// same tick position for painting, segment endpoints and invalidation.
+pub fn ring_gauge(a: &AccountView, scale: f32) -> Gauge {
+    let mut gauge = long_gauge(a);
+    if let Some(t) = gauge.elapsed {
+        let steps = (std::f32::consts::TAU * 15.0 * scale * 8.0)
+            .round()
+            .max(1.0);
+        let tick = (t * steps).round() / steps;
+        gauge.elapsed = Some(tick);
+        if let Some(span) = &mut gauge.amber {
+            span.1 = tick;
+        }
+        if let Some(span) = &mut gauge.violet {
+            span.0 = tick;
+        }
+    }
+    gauge
+}
+
+/// Only fields painted by rail.rs and ring.rs participate. Footer times,
+/// score changes, history, provenance and card text do not affect the strip.
+pub fn same_rail(old: &Board, new: &Board, scale: f32) -> bool {
+    old.capsule == new.capsule
+        && (old.capsule.is_some() || empty_title(old) == empty_title(new))
+        && old.accounts.len() == new.accounts.len()
+        && old.accounts.iter().zip(&new.accounts).all(|(a, b)| {
+            a.initial == b.initial
+                && a.provider == b.provider
+                && badge(a) == badge(b)
+                && shows_lock(a) == shows_lock(b)
+                && (a.trust == Trust::Stale && shows_lock(a))
+                    == (b.trust == Trust::Stale && shows_lock(b))
+                && satellite(a).is_some() == satellite(b).is_some()
+                && has_estimate(a) == has_estimate(b)
+                && estimated_long(a) == estimated_long(b)
+                && rail_caption(a) == rail_caption(b)
+                && caption_glyph(a.caption_kind) == caption_glyph(b.caption_kind)
+                && ring_gauge(a, scale) == ring_gauge(b, scale)
+        })
 }
 
 /// The short (5 hour) window: the narrow bars. All of it is violet while it
@@ -357,6 +469,66 @@ mod tests {
         let fresh = long_gauge(ten.account("gemini").unwrap());
         assert_eq!((fresh.texture, fresh.used), (Texture::Solid, Some(0.0)));
         assert_eq!((fresh.elapsed, fresh.amber), (None, None));
+    }
+
+    #[test]
+    fn visible_inputs_ignore_poll_bookkeeping_and_subpixel_clock_noise() {
+        let b = demo::board(Variant::Mockup);
+        let mut newer = b.clone();
+        newer.generated_at += 1;
+        newer.last_updated = None;
+        newer.accounts[0].plan = None;
+        newer.accounts[0].score += 1.0;
+        newer.accounts[0].long.as_mut().unwrap().elapsed = Some(0.750001);
+        assert!(same_rail(&b, &newer, 1.0));
+        newer.accounts[0].long.as_mut().unwrap().elapsed = Some(0.8);
+        assert!(!same_rail(&b, &newer, 1.0));
+    }
+
+    #[test]
+    fn missing_live_zero_and_stale_zero_use_different_tracks() {
+        let mut a = demo::board(Variant::Mockup)
+            .account("codex")
+            .unwrap()
+            .clone();
+        let long = a.long.as_mut().unwrap();
+        long.used = Some(0.0);
+        long.not_started = true;
+        assert_eq!(long_gauge(&a).texture, Texture::Solid);
+        a.trust = Trust::Stale;
+        assert_eq!(long_gauge(&a).texture, Texture::Dashed);
+        a.long = None;
+        assert_eq!(long_gauge(&a).texture, Texture::Dotted);
+        a.trust = Trust::Live;
+        assert_eq!(long_gauge(&a).texture, Texture::Dotted);
+    }
+
+    #[test]
+    fn markers_are_independent_of_ranking() {
+        let board = demo::board(Variant::Ten);
+        let a = board.account("gemini").unwrap();
+        assert_eq!(a.long.as_ref().unwrap().scope.as_deref(), Some("gemini"));
+        assert_eq!(satellite(a).unwrap().scope.as_deref(), Some("3p"));
+        assert_eq!(satellite(&board.accounts[0]).unwrap().label, "Fable 주간");
+        let mut estimated = a.clone();
+        estimated.long.as_mut().unwrap().estimated = true;
+        assert_eq!(rail_caption(&estimated), fmt::ESTIMATED);
+        for text in [fmt::NOT_STARTED, "100% 남음 · 미시작", "100% 버려질 예정"] {
+            let label = qualified(&estimated, text);
+            assert!(label.contains(fmt::ESTIMATED) && !label.contains(fmt::NOT_STARTED));
+        }
+        assert_eq!(
+            empty_title(&demo::board_with_accounts(0)),
+            "연결된 계정 없음"
+        );
+        assert_eq!(
+            empty_title(&demo::board(Variant::Unknown)),
+            "사용량 조회 중"
+        );
+        assert_eq!(
+            empty_title(&demo::board(Variant::Done)),
+            "지금 추천할 계정 없음"
+        );
     }
 
     #[test]

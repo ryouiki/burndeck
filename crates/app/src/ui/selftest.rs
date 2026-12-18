@@ -209,6 +209,8 @@ impl Run<'_> {
             board: &board,
             clock,
             next_poll,
+            refreshing: false,
+            retry_minutes: None,
             palette: Palette::get(theme),
         };
         draw::hover_surface(&self.gfx, &scene, self.hovered()?, scale, HoverHit::None)
@@ -680,6 +682,7 @@ pub fn self_test(dir: &Path, variant: Variant) -> Result<(String, bool), String>
         report.push_str(&more);
         failures += failed;
         let _ = std::fs::remove_file(&state_file);
+        let _ = std::fs::remove_file(state_file.with_extension("base.json"));
 
         let pngs = std::fs::read_dir(dir).map_or(0, |entries| {
             entries
@@ -704,4 +707,163 @@ pub fn self_test(dir: &Path, variant: Variant) -> Result<(String, bool), String>
     shared.shutdown();
     let _ = feeder.join();
     outcome
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::{View as LiveView, WM_MODEL};
+
+    fn hidden() -> (Host<App>, Shared, win::HWND) {
+        let shared = Shared::new(demo_model(Variant::Ten, true));
+        let host = App::create_hidden(
+            Options {
+                class: "burndeck.hidden.test".into(),
+                config_path: Default::default(),
+                state_path: None,
+                log_path: None,
+                tray: false,
+                appbar: false,
+                take_focus: false,
+                capture: true,
+                theme: Some(ThemeKind::Dark),
+            },
+            shared.clone(),
+        )
+        .unwrap();
+        let hwnd = host.with(|app| app.rail.body()).unwrap();
+        (host, shared, hwnd)
+    }
+
+    #[test]
+    fn close_during_a_borrow_quits_and_a_lost_card_rejoins_the_host() {
+        let (host, shared, rail) = hidden();
+        let old = host
+            .with(|app| {
+                app.hidden_by_user = true;
+                app.card_for = Some(0);
+                app.card.body()
+            })
+            .unwrap();
+        host.send(old, msg::CLOSE, 0, 0);
+        assert_eq!(host.with(|a| a.card_for), Some(None));
+        assert_ne!(win::window_styles(old).1 & WS_EX_LAYERED, 0);
+        // SAFETY: this is the private test window created on this thread.
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::DestroyWindow(old).unwrap();
+        }
+        let new = host
+            .with(|a| {
+                assert!(a.card.body().is_invalid());
+                assert!(a.ensure_card());
+                a.card_for = Some(1);
+                a.card.body()
+            })
+            .unwrap();
+        host.send(new, msg::CLOSE, 0, 0);
+        assert_eq!(host.with(|a| a.card_for), Some(None));
+        assert!(!shared.is_shutting_down());
+        host.with(|_| {
+            host.send(rail, msg::CLOSE, 0, 0);
+        });
+        assert!(shared.is_shutting_down());
+        assert_ne!(win::window_styles(rail).1 & WS_EX_LAYERED, 0);
+        host.pump(false);
+    }
+
+    #[test]
+    fn destroying_the_primary_window_stops_the_worker() {
+        let (host, shared, rail) = hidden();
+        host.with(|_| {
+            // SAFETY: this is the private test window created on this thread.
+            unsafe {
+                windows::Win32::UI::WindowsAndMessaging::DestroyWindow(rail).unwrap();
+            }
+        });
+        assert!(shared.is_shutting_down());
+        host.pump(false);
+    }
+
+    #[test]
+    fn collapsed_invalidation_tracks_only_painted_data() {
+        let (host, shared, rail) = hidden();
+        shared.update(|m| m.next_refresh = Some(crate::demo::NOW + 120));
+        host.send(rail, WM_MODEL, 0, 0);
+        assert!(host.with(|a| a.take_frames().is_empty()).unwrap());
+        host.with(|a| {
+            a.refresh_board();
+            assert!(!a.rail_dirty);
+            shared.update(|m| m.refreshing = true);
+            a.refresh_board();
+            assert!(a.rail_dirty);
+            a.rail_dirty = false;
+            a.expanded = true;
+            shared.update(|m| m.next_refresh = None);
+            a.refresh_board();
+            assert!(a.rail_dirty);
+            a.work = IRect::new(-1920, 0, 0, 1000);
+            a.scale = 2.0;
+            a.anchor = (-1700, 872);
+            let (_, view) = a.render_view().unwrap();
+            let LiveView::Panel(panel) = &view else {
+                panic!()
+            };
+            assert!(panel.max_scroll > 0 && panel.rail.body.bottom() == panel.body.bottom());
+            a.view = Some(view);
+            a.scroll_wheel(
+                &win::Msg {
+                    hwnd: rail,
+                    id: msg::MOUSEWHEEL,
+                    wparam: (-120i16 as u16 as usize) << 16,
+                    lparam: 0,
+                },
+                false,
+            );
+            assert!(a.scroll > 0);
+            a.quit();
+        });
+        host.pump(false);
+    }
+
+    #[test]
+    fn work_area_change_flips_the_panel_without_moving_the_anchor() {
+        let (host, _, _) = hidden();
+        host.with(|a| {
+            a.work = IRect::new(0, 0, 1920, 1350);
+            a.scale = 1.0;
+            a.dock = Dock::Free;
+            a.anchor = (500, 550);
+            a.expanded = true;
+            let (_, before) = a.render_view().unwrap();
+            assert_eq!(before.rail().body.y, before.body().y);
+            a.sync_layout(IRect::new(0, 0, 1920, 900), 1.0, ThemeKind::Dark);
+            assert_eq!(a.anchor, (500, 550));
+            assert!(a.rail_dirty);
+            let (_, after) = a.render_view().unwrap();
+            assert_eq!(after.rail().body.bottom(), after.body().bottom());
+            a.expanded = false;
+            a.card_for = Some(1);
+            a.sync_layout(IRect::new(0, 0, 1920, 810), 1.0, ThemeKind::Dark);
+            assert!(a.card_dirty);
+            a.quit();
+        });
+        host.pump(false);
+    }
+
+    #[test]
+    fn ghost_escape_does_not_toggle_back_on() {
+        let (host, _, rail) = hidden();
+        host.with(|a| {
+            a.hidden_by_user = true;
+            a.ghost = true;
+            a.rail.set_click_through(true);
+        });
+        for _ in 0..2 {
+            host.send(rail, msg::HOTKEY, win::GHOST_HOTKEY, 0);
+            assert_eq!(win::window_styles(rail).1 & WS_EX_TRANSPARENT, 0);
+        }
+        assert!(crate::ui::MENU_GHOST.contains("Ctrl+Alt+B"));
+        host.with(App::quit);
+        host.pump(false);
+    }
 }

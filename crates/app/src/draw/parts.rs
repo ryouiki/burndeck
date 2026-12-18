@@ -114,7 +114,7 @@ pub fn body(canvas: &Canvas<'_>, ink: &Ink<'_>, rect: Rect, radius: f32, alpha: 
 /// A provider chip as a rounded square (hover card, panel rows, capsule).
 pub fn chip(canvas: &Canvas<'_>, ink: &Ink<'_>, rect: Rect, account: &AccountView) {
     canvas.fill_round_rect(rect, ink.px(6.0), ink.p.chip(account.provider));
-    let style = ink.chip_initial(&account.initial, ink.p.provider(account.provider));
+    let style = ink.chip_initial(&account.initial, ink.p.initial(account.provider));
     canvas.text(&account.initial, rect, Align::Center, &style);
     if account.trust == Trust::SignIn {
         // The same red dot the ring carries, on the chip's corner.
@@ -172,9 +172,20 @@ fn fill_span(canvas: &Canvas<'_>, bar: Rect, from: f32, to: f32, color: Color) {
     if x1 <= x0 {
         return;
     }
-    canvas.push_clip(Rect::new(x0, bar.y, x1 - x0, bar.h));
-    canvas.fill_round_rect(bar, bar.h / 2.0, color);
-    canvas.pop_clip();
+    let span = Rect::new(x0, bar.y, x1 - x0, bar.h);
+    if x0 > bar.x && x1 < bar.right() {
+        canvas.fill_rect_crisp(span, color);
+    } else {
+        // Only the outer end is round. Square off the inner end directly
+        // instead of asking Direct2D for a new clip for every dash.
+        let radius = (bar.h.min(span.w) / 2.0).floor();
+        canvas.fill_round_rect(span, radius, color);
+        if x1 < bar.right() {
+            canvas.fill_rect_crisp(Rect::new(x1 - radius, bar.y, radius, bar.h), color);
+        } else if x0 > bar.x {
+            canvas.fill_rect_crisp(Rect::new(x0, bar.y, radius, bar.h), color);
+        }
+    }
 }
 
 /// A horizontal usage bar: track, usage, amber gap or violet excess, and the
@@ -195,9 +206,14 @@ pub fn bar(canvas: &Canvas<'_>, ink: &Ink<'_>, rect: Rect, gauge: &Gauge) {
                 dot_h,
             );
             for (from, to) in model::segments(0.0, 1.0, to_fraction(2.0), to_fraction(4.0)) {
-                fill_span(canvas, dots, from, to, ink.p.muted.faded(0.6));
+                fill_span(canvas, dots, from, to, ink.p.muted);
             }
             return;
+        }
+        Texture::Dashed if !gauge.has_arc() => {
+            for (a, b) in model::segments(0.0, 1.0, to_fraction(6.0), to_fraction(3.0)) {
+                fill_span(canvas, rect, a, b, ink.p.muted.faded(0.55));
+            }
         }
         Texture::Solid | Texture::Dashed => canvas.fill_round_rect(rect, rect.h / 2.0, ink.p.track),
     }
@@ -231,24 +247,26 @@ pub fn bar(canvas: &Canvas<'_>, ink: &Ink<'_>, rect: Rect, gauge: &Gauge) {
             }
         }
     }
-    if let Some((from, to)) = gauge.amber {
-        // A small gap after the usage, then even amber segments up to the tick.
-        let start = if gauge.has_arc() {
-            from + to_fraction(2.0)
-        } else {
-            from
-        };
-        for (a, b) in model::segments(start, to, to_fraction(3.0), to_fraction(2.0)) {
-            fill_span(canvas, rect, a, b, ink.p.amber);
-        }
-    }
     if let Some(elapsed) = gauge.elapsed {
-        let width = ink.px(2.0).round().max(2.0);
+        let width = ink.px(2.0).round().max(2.0).min(rect.w);
         let over = ink.px(3.0).round();
         let x = (rect.x + rect.w * elapsed - width / 2.0)
             .round()
             .clamp(rect.x, rect.right() - width);
         let halo = ink.line();
+        if let Some((from, _)) = gauge.amber {
+            // Reserve real, pixel-aligned ink before the tick's halo,
+            // reducing the gap to the used portion first.
+            let end = (x - halo - rect.x).max(0.0);
+            let min = ink.px(2.5).round().max(2.0);
+            let start = (from * rect.w + if gauge.has_arc() { ink.px(2.0) } else { 0.0 })
+                .round()
+                .min(end - min)
+                .max(0.0);
+            for (a, b) in model::segments(start, end, ink.px(3.0), ink.px(2.0)) {
+                fill_span(canvas, rect, a / rect.w, b / rect.w, ink.p.amber);
+            }
+        }
         // The halo only where the tick crosses the bar itself.
         canvas.fill_rect_crisp(
             Rect::new(x - halo, rect.y, width + 2.0 * halo, rect.h),

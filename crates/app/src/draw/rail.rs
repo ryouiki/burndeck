@@ -3,7 +3,7 @@
 use burndeck_core::fmt;
 
 use super::parts::{self, Ink};
-use super::{ring, Scene, ViewState};
+use super::{model, ring, Scene, ViewState};
 use crate::geom::{Path, Rect};
 use crate::gfx::{Align, Canvas, Cap, TextStyle};
 use crate::layout::{Hit, RailLayout, CARD_RADIUS};
@@ -45,11 +45,23 @@ fn paint_capsule(
     }
 
     // Legend "지금", sitting on the top border.
-    let legend_style = TextStyle::new(ink.px(9.5), 700, ink.p.amber);
+    let color = if scene.board.capsule.is_some() {
+        ink.p.amber
+    } else {
+        ink.p.muted
+    };
+    let legend_style = TextStyle::new(ink.px(9.5), 700, color);
+    let mut heading = fmt::NEXT_HEADING.to_string();
+    if scene.refreshing {
+        heading.push_str(" · 조회 중");
+    }
+    if l.overflow > 0 {
+        heading.push_str(&format!(" · 외 {}개 (휠)", l.overflow));
+    }
     let pad = ink.px(4.0).round();
-    let legend_w = (canvas.measure(fmt::NEXT_HEADING, &legend_style) + 2.0 * pad)
+    let legend_w = (canvas.measure(&heading, &legend_style) + 2.0 * pad)
         .ceil()
-        .min(l.capsule_legend.w.max(1.0) * 1.5);
+        .min(l.capsule.w - 2.0 * radius);
     let gap = (l.capsule_legend.x, l.capsule_legend.x + legend_w);
     canvas.stroke_path(
         &capsule_outline(l.capsule, radius, ink.line(), gap),
@@ -58,7 +70,7 @@ fn paint_capsule(
         Cap::Flat,
     );
     let legend = Rect::new(gap.0, l.capsule_legend.y, legend_w, l.capsule_legend.h);
-    canvas.text(fmt::NEXT_HEADING, legend, Align::Center, &legend_style);
+    canvas.text(&heading, legend, Align::Center, &legend_style);
 
     let next = scene
         .board
@@ -74,12 +86,18 @@ fn paint_capsule(
                 Align::Left,
                 &ink.next_title(),
             );
-            canvas.text(&capsule.sub, l.capsule_sub, Align::Left, &ink.next_sub());
+            let sub = model::qualified(account, &capsule.sub);
+            let mut style = ink.next_sub();
+            let width = canvas.measure(&sub, &style);
+            if width > l.capsule_sub.w {
+                style.size *= (l.capsule_sub.w / width).max(0.82);
+            }
+            canvas.text(&sub, l.capsule_sub, Align::Left, &style);
         }
         None => {
             let inner = l.capsule.inset(ink.px(8.0));
             canvas.text(
-                fmt::NEXT_NONE,
+                model::empty_title(scene.board),
                 inner,
                 Align::Center,
                 &ink.small(ink.p.muted),

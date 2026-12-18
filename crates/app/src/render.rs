@@ -109,6 +109,8 @@ pub fn render(gfx: &Gfx, request: &Request<'_>) -> Result<Bitmap> {
         board: request.board,
         clock: request.clock,
         next_poll: request.next_poll,
+        refreshing: false,
+        retry_minutes: None,
         palette: Palette::get(request.theme),
     };
     let hover = request.hover.filter(|&i| i < request.board.accounts.len());
@@ -306,6 +308,174 @@ mod tests {
             u32::from_be_bytes(bytes[20..24].try_into().unwrap()),
             first.height()
         );
+    }
+
+    #[test]
+    fn small_surplus_survives_tick_halos_and_badges() {
+        use crate::demo::{self, Variant};
+        let gfx = Gfx::new().unwrap();
+        for theme in [ThemeKind::Dark, ThemeKind::Light] {
+            let amber = Palette::get(theme).amber;
+            let pixel = [amber.b, amber.g, amber.r, 1.0].map(|c| (c * 255.0).round() as u8);
+            let mut board = demo::board(Variant::Mockup);
+            let panel = layout::panel(&board, 1.0);
+            let bitmap = render(&gfx, &request(&board, View::Panel, theme, 1.0)).unwrap();
+            let row = &panel.table_rows[4];
+            let count = (row.long_bar.x as u32..row.long_bar.right() as u32)
+                .filter(|&x| bitmap.pixel(x, row.long_bar.cy() as u32 - 7) == pixel)
+                .count();
+            assert!(count >= 2, "Gemini's bar needs amber ink at 100% ({count})");
+
+            let l = layout::rail(&board, 2.0);
+            let cell = &l.cells[1];
+            let c = cell.ring.center();
+            let b = cell.badge.center();
+            assert!((b.x - c.x).hypot(b.y - c.y) > cell.badge.w / 2.0 + (19.0 + 1.25) * 2.0);
+            let mut previous = None;
+            for left in [145.0, 146.0, 147.0] {
+                let w = board.accounts[1].long.as_mut().unwrap();
+                w.used = Some(0.05);
+                w.elapsed = Some(1.0 - left / 168.0);
+                let rail = render(&gfx, &request(&board, View::Rail, theme, 2.0)).unwrap();
+                let mut ring = Vec::new();
+                for y in cell.ring.y as u32..cell.ring.bottom() as u32 {
+                    for x in cell.ring.x as u32..cell.ring.right() as u32 {
+                        if (x as f32 - c.x).hypot(y as f32 - c.y) <= 38.0 {
+                            ring.push(rail.pixel(x, y));
+                        }
+                    }
+                }
+                assert!(ring.contains(&pixel));
+                assert_ne!(previous.as_ref(), Some(&ring));
+                previous = Some(ring);
+            }
+        }
+    }
+
+    #[test]
+    fn passive_rows_and_the_error_rail_have_no_account_actions() {
+        let gfx = Gfx::new().unwrap();
+        let board = crate::demo::board(crate::demo::Variant::Mockup);
+        let scene = Scene {
+            board: &board,
+            clock: crate::demo::CLOCK,
+            next_poll: None,
+            palette: Palette::dark(),
+            refreshing: false,
+            retry_minutes: None,
+        };
+        let paint = |hover| {
+            draw::panel_surface(
+                &gfx,
+                &scene,
+                1.0,
+                &ViewState {
+                    hover,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .0
+            .to_bitmap()
+        };
+        let idle = paint(Hit::None);
+        assert!(idle == paint(Hit::QueueRow(1)));
+        assert!(idle == paint(Hit::PanelRow(0)));
+        let (s, l) = draw::error_rail(&gfx, &scene, 2.0).unwrap();
+        assert!(s.width() < 300 && l.cells.is_empty());
+    }
+
+    // Private commit belongs to the whole process. Run just this test with
+    // --release --ignored --nocapture, separately from other graphics tests.
+    #[test]
+    #[ignore = "requires an isolated process for private-byte measurements"]
+    fn private_bytes_after_ten_cycles() {
+        use crate::demo::{self, Variant};
+        use crate::geom::IRect;
+        use crate::win::Layer;
+
+        fn private_bytes() -> u64 {
+            let output = std::process::Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-NonInteractive",
+                    "-Command",
+                    &format!(
+                        "(Get-Process -Id {}).PrivateMemorySize64",
+                        std::process::id()
+                    ),
+                ])
+                .output()
+                .unwrap();
+            assert!(output.status.success());
+            String::from_utf8(output.stdout)
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap()
+        }
+
+        let gfx = Gfx::new().unwrap();
+        let mut rail = Layer::create("burndeck.measure", "").unwrap();
+        let mut card = Layer::create("burndeck.measure.card", "").unwrap();
+        let (mut config, states) = demo::inputs(Variant::Ten);
+        if std::env::var_os("BURNDECK_TEST_MANUAL").is_some() {
+            for a in &mut config.accounts {
+                a.manual = true;
+            }
+        }
+        let board = burndeck_core::build_board(
+            &config,
+            &states,
+            &Default::default(),
+            demo::NOW,
+            &demo::CLOCK,
+        );
+        let scene = Scene {
+            board: &board,
+            clock: demo::CLOCK,
+            next_poll: Some(demo::NOW + 60),
+            palette: Palette::dark(),
+            refreshing: false,
+            retry_minutes: None,
+        };
+        let collapsed = |layer: &mut Layer, state: &ViewState| {
+            let (mut s, l) = draw::rail_surface(&gfx, &scene, 1.0, state).unwrap();
+            layer
+                .present(&mut s, IRect::from_rect(&l.body), 0, 0)
+                .unwrap();
+        };
+        // Exercise both real layered-window uploads without showing a popup
+        // or retaining a single capture in the test process.
+        collapsed(&mut rail, &ViewState::default());
+        let start = private_bytes();
+        for i in 0..10 {
+            collapsed(
+                &mut rail,
+                &ViewState {
+                    hover: Hit::Ring(i),
+                    active: true,
+                    ..Default::default()
+                },
+            );
+            {
+                let (mut s, l) = draw::hover_surface(&gfx, &scene, i, 1.0, HoverHit::None)
+                    .unwrap()
+                    .unwrap();
+                card.present(&mut s, IRect::from_rect(&l.body), 0, 0)
+                    .unwrap();
+            }
+            {
+                let (mut s, l) =
+                    draw::panel_surface(&gfx, &scene, 1.0, &ViewState::default()).unwrap();
+                rail.present(&mut s, IRect::from_rect(&l.body), 0, 0)
+                    .unwrap();
+            }
+            collapsed(&mut rail, &ViewState::default());
+        }
+        let end = private_bytes();
+        println!("96 DPI, ten accounts, private bytes: {start} -> {end}");
+        assert!(end < 20_000_000, "{end} private bytes");
     }
 
     #[test]

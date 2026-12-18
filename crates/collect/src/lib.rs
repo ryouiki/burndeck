@@ -63,6 +63,7 @@ pub struct Ctx {
     /// Cancelling a context stops only child jobs associated with it.
     pub children: proc::Children,
     env: Arc<EnvFn>,
+    limited: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl core::fmt::Debug for Ctx {
@@ -90,6 +91,7 @@ impl Ctx {
             client_name: CLIENT_NAME.to_string(),
             children: proc::Children::default(),
             env: Arc::new(env),
+            limited: Default::default(),
         }
     }
 
@@ -133,6 +135,32 @@ impl Ctx {
         PathBuf::from(config::expand_path(raw, &lookup))
     }
 
+    /// Local cache key. Normalize expanded paths without reading login files.
+    /// Claude's default and explicit default folder use different state files.
+    pub fn fingerprint(&self, a: &AccountConfig) -> u64 {
+        let home = match a.provider {
+            Provider::Claude => claude::state_file(a, self),
+            Provider::Codex => codex::codex_home(a, self),
+            Provider::Grok => grok::grok_home(a, self),
+            Provider::Gemini => self.home.clone(),
+        };
+        let exe = exe::find(a.provider, a.exe.as_deref(), self)
+            .map(|f| f.path)
+            .or_else(|| a.exe.as_deref().map(|s| self.expand_path(s.trim())));
+        let key = format!(
+            "{}\0{}\0{}",
+            a.provider.as_str(),
+            path_key(&home),
+            exe.as_deref().map(path_key).unwrap_or_default()
+        );
+        config::stable_hash(key.as_bytes())
+    }
+
+    fn note_limit(&self) {
+        self.limited
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
     /// A path for display: the home prefix becomes `~`, so that no user name
     /// ends up in a report.
     pub fn display_path(&self, path: &Path) -> String {
@@ -160,6 +188,15 @@ impl Ctx {
             std::env::temp_dir()
         }
     }
+}
+
+pub fn path_key(path: &Path) -> String {
+    std::path::absolute(path)
+        .unwrap_or_else(|_| path.to_owned())
+        .to_string_lossy()
+        .replace('\\', "/")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
 }
 
 /// Signature of every collector entry point.
@@ -222,7 +259,7 @@ pub fn collector(provider: Provider) -> Collector {
 /// - With `official-then-unofficial` the second collector runs only when
 ///   the first failed or returned a reading without any usage number.
 ///
-/// What comes back when nothing produced a usable reading: a reading without
+/// If nothing is usable, a rate limit takes precedence, then a reading without
 /// numbers if a collector returned one (it carries the plan and does not
 /// erase stored values), else the first error that is not `unsupported`,
 /// else the first error.
@@ -232,6 +269,32 @@ pub fn fetch_account(account: &AccountConfig, ctx: &Ctx) -> Result<Reading, Fetc
 
 /// [`fetch_account`] over an explicit collector pair (tests, experiments).
 pub fn fetch_with(
+    collector: &Collector,
+    account: &AccountConfig,
+    ctx: &Ctx,
+) -> Result<Reading, FetchError> {
+    fetch_report(collector, account, ctx).result
+}
+
+/// A usable fallback can coexist with a rate limit on an attempted source.
+pub struct FetchReport {
+    pub result: Result<Reading, FetchError>,
+    pub rate_limited: bool,
+}
+
+pub fn fetch_report(collector: &Collector, account: &AccountConfig, ctx: &Ctx) -> FetchReport {
+    let local = Ctx {
+        limited: Default::default(),
+        ..ctx.clone()
+    };
+    let result = collect_sources(collector, account, &local);
+    FetchReport {
+        result,
+        rate_limited: local.limited.load(std::sync::atomic::Ordering::Relaxed),
+    }
+}
+
+fn collect_sources(
     collector: &Collector,
     account: &AccountConfig,
     ctx: &Ctx,
@@ -250,8 +313,19 @@ pub fn fetch_with(
             Ok(reading) => {
                 unusable.get_or_insert(reading);
             }
-            Err(error) => errors.push(error),
+            Err(error) => {
+                if error.class == FetchErrorClass::RateLimited {
+                    ctx.note_limit();
+                }
+                errors.push(error)
+            }
         }
+    }
+    if let Some(i) = errors
+        .iter()
+        .position(|e| e.class == FetchErrorClass::RateLimited)
+    {
+        return Err(errors.remove(i));
     }
     if let Some(reading) = unusable {
         return Ok(reading);
@@ -338,6 +412,22 @@ mod tests {
             official,
             unofficial,
         }
+    }
+
+    #[test]
+    fn rate_limit_survives_first_error_empty_and_successful_fallback() {
+        let both = account(SourcePref::OfficialThenUnofficial);
+        let limited: CollectFn = |_, _| Err(FetchError::rate_limited("429"));
+        for f in [signin as CollectFn, empty_official] {
+            let report = fetch_report(&pair(f, limited), &both, &ctx());
+            assert!(report.rate_limited);
+            assert_eq!(
+                report.result.unwrap_err().class,
+                FetchErrorClass::RateLimited
+            );
+        }
+        let report = fetch_report(&pair(limited, ok_unofficial), &both, &ctx());
+        assert!(report.rate_limited && report.result.unwrap().is_usable());
     }
 
     #[test]

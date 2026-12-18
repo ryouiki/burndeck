@@ -188,6 +188,48 @@ pub enum WindowKind {
     Other,
 }
 
+/// Reject identity-like metadata before shortening it or using it in labels.
+pub fn safe_metadata(value: &str) -> bool {
+    if value.is_empty() || value.chars().count() > 48 {
+        return false;
+    }
+    let (mut digits, mut hex) = (0, 0);
+    for c in value.chars() {
+        digits = if c.is_ascii_digit() { digits + 1 } else { 0 };
+        hex = if c.is_ascii_hexdigit() { hex + 1 } else { 0 };
+        if c == '@' || c.is_control() || digits >= 6 || hex >= 8 {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn safe_label(label: String) -> String {
+    if safe_metadata(&label) {
+        label
+    } else {
+        "한도".into()
+    }
+}
+
+fn safe_scope(scope: String) -> String {
+    if safe_metadata(&scope) {
+        scope
+    } else {
+        "other".into()
+    }
+}
+
+fn de_label<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    String::deserialize(d).map(safe_label)
+}
+fn de_scope<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.map(safe_scope))
+}
+pub fn de_plan<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.filter(|p| safe_metadata(p)))
+}
+
 /// One quota window as reported by a provider.
 ///
 /// `used` is a fraction of the limit and is clamped to `0.0..=1.0` by every
@@ -197,6 +239,7 @@ pub enum WindowKind {
 pub struct UsageWindow {
     pub kind: WindowKind,
     /// Provider wording for the window, e.g. `"5시간"`, `"주간"`, `"Fable 주간"`.
+    #[serde(deserialize_with = "de_label")]
     pub label: String,
     /// Window length in minutes when the provider states it or it is known
     /// for that provider. `None` makes pace maths impossible for the window.
@@ -214,6 +257,7 @@ pub struct UsageWindow {
     /// Set for a pool that covers only part of the plan (a single model, a
     /// product such as Antigravity, credits). `None` means the overall pool.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "de_scope")]
     pub scope: Option<String>,
 }
 
@@ -234,7 +278,7 @@ impl UsageWindow {
     pub fn new(label: impl Into<String>, window_minutes: Option<u32>) -> Self {
         UsageWindow {
             kind: window_minutes.map_or(WindowKind::Other, normalize::classify_window),
-            label: label.into(),
+            label: safe_label(label.into()),
             window_minutes,
             used: None,
             resets_at: None,
@@ -348,7 +392,7 @@ impl UsageWindow {
 
     /// Mark the window as a partial pool (per-model, per-product).
     pub fn with_scope(mut self, scope: impl Into<String>) -> Self {
-        self.scope = Some(scope.into());
+        self.scope = Some(safe_scope(scope.into()));
         self
     }
 
@@ -374,6 +418,7 @@ pub struct Reading {
     pub method: String,
     /// Plan name as the provider words it (`"Max 5x"`, `"Plus"`), if known.
     #[serde(default)]
+    #[serde(deserialize_with = "de_plan")]
     pub plan: Option<String>,
     /// Every window the provider returned, in provider order.
     pub windows: Vec<UsageWindow>,
@@ -394,7 +439,7 @@ impl Reading {
     }
 
     pub fn with_plan(mut self, plan: impl Into<String>) -> Self {
-        self.plan = Some(plan.into());
+        self.plan = Some(plan.into()).filter(|p| safe_metadata(p));
         self
     }
 
@@ -644,6 +689,9 @@ impl Trust {
 pub struct AccountState {
     /// The account id from the config.
     pub id: String,
+    /// Provider and resolved local paths only. Missing on legacy files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fingerprint: Option<u64>,
     /// The newest reading by `as_of`.
     #[serde(default)]
     pub last_reading: Option<Reading>,
@@ -696,7 +744,12 @@ impl AccountState {
         match result {
             Ok(mut reading) => {
                 reading.as_of = reading.as_of.min(now);
+                reading.plan = reading.plan.filter(|p| safe_metadata(p));
                 for w in &mut reading.windows {
+                    if !safe_metadata(&w.label) {
+                        w.label = "한도".into();
+                    }
+                    w.scope = w.scope.take().map(safe_scope);
                     w.used = w.used.and_then(normalize::clamp_unit);
                     w.resets_at = w.resets_at.and_then(normalize::sane_epoch);
                 }
@@ -978,6 +1031,22 @@ mod tests {
                 UsageWindow::from_fraction("주간", Some(10_080), used)
                     .with_resets_at(1_797_585_600),
             )
+    }
+
+    #[test]
+    fn unsafe_reading_metadata_is_scrubbed_on_load_and_apply() {
+        let mut r = reading(1_797_484_800, 0.38);
+        r.plan = Some("profile@example.invalid".into());
+        r.windows[0].label = "user-1234567".into();
+        r.windows[0].scope = Some("deadbeef".into());
+        let clean: Reading = serde_json::from_str(&serde_json::to_string(&r).unwrap()).unwrap();
+        assert_eq!(clean.plan, None);
+        assert_eq!(clean.windows[0].label, "한도");
+        assert_eq!(clean.windows[0].scope.as_deref(), Some("other"));
+        let mut state = AccountState::new("a");
+        let now = r.as_of;
+        state.apply(Ok(r), now);
+        assert_eq!(state.last_reading, Some(clean));
     }
 
     #[test]

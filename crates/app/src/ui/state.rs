@@ -36,6 +36,36 @@ fn lenient_bool<'de, D: Deserializer<'de>>(d: D) -> Result<Option<bool>, D::Erro
 }
 
 impl AppState {
+    /// A config edit supersedes the corresponding override. Changing a
+    /// different key (e.g. autostart) leaves the user's placement alone.
+    pub fn reconcile(&mut self, old: &burndeck_core::Rail, new: &burndeck_core::Rail) {
+        if old.ghost != new.ghost {
+            self.ui.ghost = None;
+        }
+        if old.position != new.position || old.dock != new.dock {
+            self.ui.dock = None;
+            self.ui.position = None;
+        }
+        self.ui.autostart = None;
+    }
+
+    /// Remember the configuration separately from the sparse overrides.
+    /// This catches edits made while the app was closed, without storing
+    /// account information or copying config defaults into ui.json.
+    pub fn restore(path: &Path, config: &burndeck_core::Rail) -> Self {
+        let mut state = Self::load(path);
+        if let Ok(Some(previous)) = store::read_json(&path.with_extension("base.json")) {
+            state.reconcile(&previous, config);
+        }
+        state.ui.autostart = None;
+        state
+    }
+
+    pub fn persist(&self, path: &Path, config: &burndeck_core::Rail) -> Result<(), StoreError> {
+        self.save(path)?;
+        store::write_json_atomic(&path.with_extension("base.json"), config)
+    }
+
     /// Read the file. Never fails: a missing or damaged file is the empty
     /// state.
     pub fn load(path: &Path) -> AppState {
@@ -79,6 +109,32 @@ mod tests {
         assert!(text.contains("\"pinned\": true") && text.contains("\"dock\": \"bottom\""));
         assert!(!text.contains("autostart"), "unset values are left out");
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn moving_without_toggling_does_not_override_config() {
+        let path = temp_file("moving.json");
+        let mut config = burndeck_core::Rail::default();
+        let mut state = AppState::default();
+        state.ui.position = Some(Position { x: 12, y: 110 });
+        state.ui.dock = Some(Dock::Free);
+        state.persist(&path, &config).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&std::fs::read(&path).unwrap()).unwrap(),
+            serde_json::json!({"position":{"x":12,"y":110},"dock":"free"})
+        );
+        state.ui.ghost = Some(false);
+        state.pinned = Some(true);
+        state.persist(&path, &config).unwrap();
+        config.ghost = true;
+        let restored = AppState::restore(&path, &config);
+        assert!(config.overlaid(&restored.ui).ghost);
+        assert_eq!(restored.ui.position, state.ui.position);
+        assert_eq!(restored.pinned, Some(true));
+        config.dock = Dock::Bottom;
+        assert_eq!(AppState::restore(&path, &config).ui, UiState::default());
+        std::fs::remove_file(path.with_extension("base.json")).unwrap();
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]

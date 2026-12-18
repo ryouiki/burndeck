@@ -172,7 +172,7 @@ pub struct AccountView {
     /// for every other trust: amber, violet and the check are only drawn
     /// for numbers that count.
     pub band: Option<Band>,
-    /// The short window is at or above [`LOCK_AT`].
+    /// The long pool is not exhausted and the short window is at or above [`LOCK_AT`].
     pub locked: bool,
     /// When the lock ends (the short window's reset). `None` when not locked
     /// or when the reset time is unknown.
@@ -183,7 +183,7 @@ pub struct AccountView {
     pub rank: Option<u8>,
     /// Why the account has no rank (Korean, without the account name).
     /// `None` for ranked accounts and for accounts with a positive score
-    /// outside the top three.
+    /// outside the top three unless their reset time is unknown.
     pub excluded_reason: Option<String>,
     /// The 10 px caption under the ring.
     pub caption: String,
@@ -341,11 +341,8 @@ pub fn score(waste: f64, hours_left: f64, locked: bool, trust: Trust) -> f64 {
 /// ([`Reading::selection_at`]); the history prior is looked up relative to
 /// the reading's `as_of`.
 ///
-/// Ranking: accounts with `S > 0` are ordered by `S`, highest first; equal
-/// scores keep config order. If the best account is stale and any live
-/// account also has `S > 0`, the best live account is moved to the front
-/// (a stale account takes rank 1 only when no live account has waste it can
-/// burn now). The first three get ranks 1 to 3.
+/// Rank positive scores by deadline availability, then score and config order.
+/// Promote the best live account only within the leading deadline group.
 pub fn build_board(
     config: &Config,
     states: &[AccountState],
@@ -365,14 +362,28 @@ pub fn build_board(
     let mut order: Vec<usize> = (0..accounts.len())
         .filter(|&i| accounts[i].score > 0.0)
         .collect();
+    let unknown = |i: usize| {
+        accounts[i]
+            .long
+            .as_ref()
+            .and_then(|l| l.resets_at)
+            .is_none()
+    };
     order.sort_by(|&a, &b| {
-        accounts[b]
-            .score
-            .partial_cmp(&accounts[a].score)
-            .unwrap_or(Ordering::Equal)
+        unknown(a)
+            .cmp(&unknown(b))
+            .then_with(|| {
+                accounts[b]
+                    .score
+                    .partial_cmp(&accounts[a].score)
+                    .unwrap_or(Ordering::Equal)
+            })
             .then(a.cmp(&b))
     });
-    if let Some(pos) = order.iter().position(|&i| accounts[i].trust == Trust::Live) {
+    if let Some(pos) = order
+        .iter()
+        .position(|&i| unknown(i) == unknown(order[0]) && accounts[i].trust == Trust::Live)
+    {
         let best_live = order.remove(pos);
         order.insert(0, best_live);
     }
@@ -455,7 +466,10 @@ fn build_account(
         }
         if let Some(i) = selection.short {
             let (view, _) = view_of(i);
-            if view.used.is_some_and(|u| u >= LOCK_AT) {
+            // An earlier short reset cannot unlock an exhausted long pool.
+            if view.used.is_some_and(|u| u >= LOCK_AT)
+                && !long.as_ref().is_some_and(|l| l.used == Some(1.0))
+            {
                 locked = true;
                 locked_until = view.resets_at;
             }
@@ -597,6 +611,9 @@ fn fill_text(view: &mut AccountView, now: EpochSecs, clock: &LocalClock) {
     view.status = match view.trust {
         Trust::Manual => fmt::MANUAL_ENTRY.to_string(),
         Trust::SignIn | Trust::Unknown | Trust::RateLimited => view.caption.clone(),
+        Trust::Live | Trust::Stale if view.long.as_ref().is_some_and(|l| l.used == Some(1.0)) => {
+            Band::Done.ko().into()
+        }
         Trust::Stale => age_text.clone(),
         Trust::Live => match &view.pace {
             Some(_) if long_not_started => fmt::NOT_STARTED.to_string(),
@@ -640,6 +657,8 @@ fn fill_text(view: &mut AccountView, now: EpochSecs, clock: &LocalClock) {
     }
     view.excluded_reason = if !has_data {
         Some(view.caption.clone())
+    } else if view.long.as_ref().is_some_and(|l| l.used == Some(1.0)) {
+        Some(Band::Done.ko().to_string())
     } else if view.locked {
         Some(view.locked_until.map_or_else(
             || fmt::LOCKED.to_string(),
@@ -647,7 +666,9 @@ fn fill_text(view: &mut AccountView, now: EpochSecs, clock: &LocalClock) {
         ))
     } else if let Some(long) = &view.long {
         if let Some(p) = &view.pace {
-            if view.score > 0.0 {
+            if long_not_started {
+                Some(fmt::not_started_note())
+            } else if view.score > 0.0 {
                 None
             } else if view.trust == Trust::Stale {
                 Some(age_secs.map_or_else(|| fmt::AGE_UNKNOWN.to_string(), fmt::stale_value))
@@ -919,7 +940,7 @@ mod tests {
         assert_eq!(ge.caption_compact, "수동");
         assert_eq!(ge.caption_kind, CaptionKind::Manual);
         assert_eq!(ge.excluded_reason.as_deref(), Some("수동"));
-        assert_eq!(ge.status, "수동 입력");
+        assert_eq!(ge.status, "자동 조회 꺼짐");
         assert!(ge.long.is_none() && ge.pace.is_none() && ge.forecast.is_none());
         assert_eq!(ge.score, 0.0);
 
@@ -1102,6 +1123,67 @@ mod tests {
         assert_eq!(b.next, Some(1));
         assert!(b.account("a").is_none());
         assert!(b.account("zombie").is_none());
+    }
+
+    #[test]
+    fn unknown_deadline_waits_even_for_stale_positive_scores() {
+        let states = [
+            state(
+                "fresh",
+                0,
+                vec![UsageWindow::from_percent("주간", Some(WEEK), 0.0)],
+            ),
+            state("slow", H, vec![weekly(37.0, 84)]),
+            state("other", H, vec![weekly(35.0, 84)]),
+        ];
+        let board = build_board(
+            &config(&["fresh", "slow", "other"]),
+            &states,
+            &History::new(),
+            now(),
+            &KST,
+        );
+        assert!(board.accounts[0].score > board.accounts[1].score);
+        assert_eq!(board.accounts[0].rank, Some(3));
+        assert_eq!(
+            board.accounts[0].queue_note.as_deref(),
+            Some("미사용 · 리셋 시각 미확인")
+        );
+        assert_eq!(board.next, Some(2));
+        let mut four = states.to_vec();
+        four.push(state("last", 0, vec![weekly(40.0, 84)]));
+        let b = build_board(
+            &config(&["fresh", "slow", "other", "last"]),
+            &four,
+            &History::new(),
+            now(),
+            &KST,
+        );
+        assert_eq!(b.accounts[0].rank, None);
+        assert_eq!(
+            b.accounts[0].excluded_reason.as_deref(),
+            Some("미사용 · 리셋 시각 미확인")
+        );
+    }
+
+    #[test]
+    fn full_long_window_suppresses_short_unlock_until_reset() {
+        let states = [state(
+            "a",
+            0,
+            vec![
+                weekly(100.0, 42),
+                five_hour(100.0).with_resets_at(now() + 2 * H),
+            ],
+        )];
+        for t in [now(), now() + 3 * H] {
+            let b = build_board(&config(&["a"]), &states, &History::new(), t, &KST);
+            let a = &b.accounts[0];
+            assert_eq!(a.excluded_reason.as_deref(), Some("완소"));
+            assert_eq!(a.status, "완소");
+            assert!(!a.locked && a.locked_until.is_none() && a.rank.is_none());
+            assert_ne!(a.caption_kind, CaptionKind::Lock);
+        }
     }
 
     #[test]

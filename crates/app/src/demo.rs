@@ -229,7 +229,13 @@ fn ten_seed() -> Seed {
             4 * MINUTE,
             "statusline",
             Some("Max 20x"),
-            vec![five_hour(12.0, Some(4 * HOUR)), weekly(31.0, 30 * HOUR)],
+            vec![
+                five_hour(12.0, Some(4 * HOUR)),
+                weekly(31.0, 30 * HOUR),
+                UsageWindow::from_percent("Fable 주간", Some(WEEK_MIN), 69.0)
+                    .with_resets_at(NOW + 30 * HOUR)
+                    .with_scope("fable"),
+            ],
         )),
     );
     // 2. Live, on pace, with a label that must be cut.
@@ -284,9 +290,10 @@ fn ten_seed() -> Seed {
             vec![weekly(100.0, 20 * HOUR)],
         )),
     );
-    // 6. Untouched pool whose clock has not started.
+    // 6. Untouched primary and two more constrained secondary buckets.
     let mut gemini = account("gemini", Provider::Gemini, "Gemini 개인", "개");
     gemini.poll_minutes = Some(30);
+    gemini.primary_scope = Some("gemini".into());
     seed.add(
         gemini,
         Some(fetched(
@@ -295,8 +302,15 @@ fn ten_seed() -> Seed {
             "agy usage",
             None,
             vec![
-                five_hour(0.0, None),
-                UsageWindow::from_percent("주간", Some(WEEK_MIN), 0.0),
+                UsageWindow::from_percent("Gemini 5시간", Some(FIVE_HOURS_MIN), 0.0)
+                    .with_scope("gemini"),
+                UsageWindow::from_percent("Gemini 주간", Some(WEEK_MIN), 0.0).with_scope("gemini"),
+                UsageWindow::from_percent("Claude and GPT 주간", Some(WEEK_MIN), 36.0)
+                    .with_resets_at(NOW + 88 * HOUR)
+                    .with_scope("3p"),
+                UsageWindow::from_percent("Claude and GPT 5시간", Some(FIVE_HOURS_MIN), 21.0)
+                    .with_resets_at(NOW + HOUR)
+                    .with_scope("3p"),
             ],
         )),
     );
@@ -532,7 +546,7 @@ mod tests {
         );
         assert_eq!(
             b.excluded_line().as_deref(),
-            Some("제외: Claude A 순항 · Claude C 9시간 전 값 · Codex 45분 뒤 풀림 · Gemini 엔터프라이즈 수동")
+            Some(format!("제외: Claude A 순항 · Claude C 9시간 전 값 · Codex 45분 뒤 풀림 · Gemini 엔터프라이즈 {}",ent.caption).as_str())
         );
     }
 

@@ -86,6 +86,8 @@ pub struct Model {
     pub next_refresh: Option<EpochSecs>,
     /// A round is running right now.
     pub refreshing: bool,
+    /// Earliest manual retry after a skipped request, if published by the scheduler.
+    pub refresh_retry_at: Option<EpochSecs>,
     pub time: TimeBase,
     /// The wall clock to show times in; `None` uses the system's time zone.
     pub clock: Option<LocalClock>,
@@ -99,6 +101,39 @@ impl Model {
             history,
             ..Model::default()
         }
+    }
+
+    /// Predict a fully skipped request from completed attempts. A worker
+    /// publication supersedes this estimate (e.g. after a config reload).
+    fn cooldown(&self, now: EpochSecs) -> Option<EpochSecs> {
+        use burndeck_core::{Provider, SourcePref};
+        let mut earliest = None;
+        for a in self.config.enabled_accounts().filter(|a| a.is_polled()) {
+            let state = self.states.iter().find(|s| s.id == a.id)?;
+            let last = state.last_attempt?;
+            if state
+                .last_error
+                .as_ref()
+                .is_some_and(|e| e.class == burndeck_core::FetchErrorClass::RateLimited)
+            {
+                // A throttled account also observes the worker's backoff.
+                // The earliest scheduled attempt is authoritative if all
+                // remaining accounts are throttled.
+                let retry = self.next_refresh.filter(|t| *t > now)?;
+                earliest = Some(earliest.map_or(retry, |t: EpochSecs| t.min(retry)));
+                continue;
+            }
+            let mut minutes = if a.provider == Provider::Gemini { 5 } else { 1 };
+            if a.source == SourcePref::Unofficial {
+                minutes = minutes.max(self.config.poll_minutes_for(a));
+            }
+            let retry = last.saturating_add(i64::from(minutes) * 60);
+            if last > now || retry <= now {
+                return None;
+            }
+            earliest = Some(earliest.map_or(retry, |t: EpochSecs| t.min(retry)));
+        }
+        earliest
     }
 
     /// The state of account `id`, created empty if there is none yet.
@@ -122,6 +157,7 @@ pub struct Snapshot {
     pub clock: LocalClock,
     pub next_poll: Option<EpochSecs>,
     pub refreshing: bool,
+    pub retry_minutes: Option<i64>,
     /// The instant the board was built for.
     pub now: EpochSecs,
 }
@@ -197,6 +233,12 @@ impl Shared {
         result
     }
 
+    /// Report the scheduler's exact deadline if a manual round was skipped,
+    /// including backoff or a reservation made by another process.
+    pub fn refresh_skipped(&self, retry_at: EpochSecs) {
+        self.update(|m| m.refresh_retry_at = Some(retry_at));
+    }
+
     /// Stage a worker result under the lock. The worker persists the copy
     /// outside the lock, then publishes the next due time with update().
     pub(crate) fn stage<R>(&self, change: impl FnOnce(&mut Model) -> R) -> R {
@@ -252,6 +294,9 @@ impl Shared {
 
     /// Ask the feeder for fresh numbers now.
     pub fn request_refresh(&self) {
+        self.update(|m| {
+            m.refresh_retry_at = m.cooldown(m.time.now(system_millis()));
+        });
         lock(&self.inner.signals).refresh = true;
         self.inner.signalled.notify_all();
     }
@@ -302,6 +347,10 @@ impl Shared {
             clock,
             next_poll: model.next_refresh,
             refreshing: model.refreshing,
+            retry_minutes: model
+                .refresh_retry_at
+                .filter(|&t| t > now && !model.refreshing)
+                .map(|t| 1 + (t.saturating_sub(now) - 1) / 60),
             now,
         }
     }
@@ -326,6 +375,26 @@ mod tests {
             next_refresh: Some(demo::NOW + 360),
             ..Model::new(config, states, History::new())
         }
+    }
+
+    #[test]
+    fn cooldown_uses_the_earliest_eligible_account_and_rounds_up() {
+        let mut m = demo_model();
+        m.config
+            .accounts
+            .retain(|a| matches!(a.id.as_str(), "claude-a" | "gemini" | "gemini-ent"));
+        m.state_mut("claude-a").last_attempt = Some(demo::NOW - 15);
+        m.state_mut("gemini").last_attempt = Some(demo::NOW - 61);
+        let shared = Shared::new(m);
+        shared.request_refresh();
+        assert_eq!(shared.snapshot(0, LocalClock::UTC).retry_minutes, Some(1));
+        shared.update(|m| m.config.accounts[0].manual = true);
+        shared.request_refresh();
+        assert_eq!(shared.snapshot(0, LocalClock::UTC).retry_minutes, Some(4));
+        shared.refresh_skipped(demo::NOW + 61);
+        assert_eq!(shared.snapshot(0, LocalClock::UTC).retry_minutes, Some(2));
+        shared.update(|m| m.time = TimeBase::Frozen(demo::NOW + 61));
+        assert_eq!(shared.snapshot(0, LocalClock::UTC).retry_minutes, None);
     }
 
     #[test]

@@ -577,10 +577,16 @@ fn the_agent_is_not_started_without_a_login_or_when_it_would_renew_one() {
     assert_eq!(reading.method, "acp-billing");
     assert_eq!(seams.calls(), (1, 1));
 
-    // A login whose expiry is not known does not block.
+    // No verifiable expiry: only explicit renewal may start the agent.
     home.cursor_auth();
-    seams.fetch(&home, &home.ctx(), &memo, false).unwrap();
-    assert_eq!(seams.calls(), (1, 2));
+    assert_eq!(
+        seams
+            .fetch(&home, &home.ctx(), &memo, false)
+            .unwrap_err()
+            .class,
+        FetchErrorClass::Expired
+    );
+    assert_eq!(seams.calls(), (1, 1));
 }
 
 #[test]
@@ -654,7 +660,7 @@ fn stored_login_reads_presence_and_expiry_only() {
     let login = stored_login(&home.0);
     assert!(!login.has_oidc_login && login.has_other_login && login.any_login());
     assert_eq!(login.expires_at, None);
-    assert!(!login.renewal_due(NOW + 100 * DAY));
+    assert!(login.renewal_due(NOW + 100 * DAY));
 
     // Entries without a key, and things that are not entries, are no login.
     home.write(
@@ -1019,6 +1025,30 @@ fn expired_token_is_refused_before_any_request() {
     );
     let e = billing_http(&home.0, &home.ctx(), &no_network).unwrap_err();
     assert_eq!(e.class, FetchErrorClass::Expired);
+}
+
+#[test]
+fn jwt_and_file_must_both_allow_dispatch() {
+    let home = TempHome::new("conflicting-expiry");
+    for (exp, file) in [
+        (NOW - DAY, Some(NOW + DAY)),
+        (NOW + DAY, Some(NOW - DAY)),
+        (0, Some(NOW + DAY)),
+        (NOW - DAY, None),
+    ] {
+        let jwt = util::fake_jwt(&serde_json::json!({"exp":exp}).to_string());
+        home.write(
+            "auth.json",
+            &serde_json::json!({"https://auth.x.ai::x":{"key":jwt,"expires_at":file}}).to_string(),
+        );
+        assert!(stored_login(&home.0).renewal_due(NOW));
+        assert_eq!(
+            billing_http(&home.0, &home.ctx(), &no_network)
+                .unwrap_err()
+                .class,
+            FetchErrorClass::Expired
+        );
+    }
 }
 
 #[test]

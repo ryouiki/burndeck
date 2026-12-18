@@ -32,6 +32,8 @@ pub struct Scene<'a> {
     /// When the next poll is due; the scheduler's knowledge.
     pub next_poll: Option<EpochSecs>,
     pub palette: Palette,
+    pub refreshing: bool,
+    pub retry_minutes: Option<i64>,
 }
 
 /// Transient interaction state of the rail or the panel.
@@ -75,6 +77,15 @@ pub fn rail_surface(
     state: &ViewState,
 ) -> Result<(Surface, RailLayout)> {
     let l = layout::rail(scene.board, scale);
+    paint_rail(gfx, scene, l, state)
+}
+
+pub(crate) fn paint_rail(
+    gfx: &Gfx,
+    scene: &Scene<'_>,
+    l: RailLayout,
+    state: &ViewState,
+) -> Result<(Surface, RailLayout)> {
     let mut surface = surface_for(gfx, l.size)?;
     surface.draw(gfx, |canvas| rail::paint(canvas, scene, &l, state, true))?;
     shadow(&mut surface, l.body, l.radius, l.scale, &scene.palette);
@@ -90,10 +101,25 @@ pub fn hover_surface(
     scale: f32,
     hover: HoverHit,
 ) -> Result<Option<(Surface, HoverLayout)>> {
+    hover_in(gfx, scene, index, scale, hover, layout::Limits::SURFACE, 0)
+}
+
+pub(crate) fn hover_in(
+    gfx: &Gfx,
+    scene: &Scene<'_>,
+    index: usize,
+    scale: f32,
+    hover: HoverHit,
+    limits: layout::Limits,
+    scroll: usize,
+) -> Result<Option<(Surface, HoverLayout)>> {
     let Some(account) = scene.board.accounts.get(index) else {
         return Ok(None);
     };
-    let l = layout::hover_card(scale);
+    let mut l = layout::hover_in(scale, account.extras.len(), limits, scroll);
+    if account.short.is_none() {
+        l.omit_short();
+    }
     let mut surface = surface_for(gfx, l.size)?;
     surface.draw(gfx, |canvas| {
         hover::paint(canvas, scene, account, &l, hover)
@@ -109,10 +135,49 @@ pub fn panel_surface(
     scale: f32,
     state: &ViewState,
 ) -> Result<(Surface, PanelLayout)> {
-    let l = layout::panel(scene.board, scale);
+    paint_panel(gfx, scene, layout::panel(scene.board, scale), state)
+}
+
+pub(crate) fn paint_panel(
+    gfx: &Gfx,
+    scene: &Scene<'_>,
+    l: PanelLayout,
+    state: &ViewState,
+) -> Result<(Surface, PanelLayout)> {
     let mut surface = surface_for(gfx, l.size)?;
     surface.draw(gfx, |canvas| panel::paint(canvas, scene, &l, state))?;
     shadow(&mut surface, l.body, l.radius, l.scale, &scene.palette);
+    Ok((surface, l))
+}
+
+/// A small, independently allocated fallback. No stale account hit targets.
+pub(crate) fn error_rail(
+    gfx: &Gfx,
+    scene: &Scene<'_>,
+    scale: f32,
+) -> Result<(Surface, RailLayout)> {
+    let empty = Board {
+        accounts: Vec::new(),
+        capsule: None,
+        next: None,
+        last_updated: None,
+        generated_at: scene.board.generated_at,
+    };
+    let l = layout::rail(&empty, scale.min(1.0));
+    let mut surface = surface_for(gfx, l.size)?;
+    surface.draw(gfx, |canvas| {
+        let ink = parts::Ink {
+            p: &scene.palette,
+            s: l.scale,
+        };
+        parts::body(canvas, &ink, l.body, l.radius, 1.0);
+        canvas.text(
+            "표시 오류 · 다시 시도",
+            l.capsule,
+            crate::gfx::Align::Center,
+            &ink.body(ink.p.fg),
+        );
+    })?;
     Ok((surface, l))
 }
 

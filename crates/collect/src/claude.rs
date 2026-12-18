@@ -253,6 +253,9 @@ fn scope_display(scope: &str) -> String {
 /// A scope name as it is stored: trimmed, lowercase, no control characters,
 /// bounded.
 fn scope_key(name: &str) -> String {
+    if !burndeck_core::model::safe_metadata(name) {
+        return "other".into();
+    }
     name.trim()
         .chars()
         .filter(|c| !c.is_control())
@@ -327,6 +330,8 @@ pub struct Capture {
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct CaptureState {
     #[serde(default)]
+    fingerprint: Option<u64>,
+    #[serde(default)]
     sessions: BTreeMap<String, SessionMark>,
 }
 
@@ -367,11 +372,23 @@ struct SessionMark {
 /// `ctx.now`. A window that is past its reset is not written again:
 /// Claude Code itself stops reporting it.
 pub fn statusline_capture(account_id: &str, stdin: &str, ctx: &Ctx) -> Capture {
+    let account = AccountConfig::new(account_id, Provider::Claude, "", "A");
+    capture_for(&account, stdin, ctx)
+}
+
+/// Capture for a specific configured profile.
+pub fn capture_for(account: &AccountConfig, stdin: &str, ctx: &Ctx) -> Capture {
+    capture_bound(&account.id, ctx.fingerprint(account), stdin, ctx)
+}
+
+/// A generated hook retains the profile it was installed for even if
+/// config.toml is later edited or an alias is reassigned.
+pub fn capture_bound(account_id: &str, fingerprint: u64, stdin: &str, ctx: &Ctx) -> Capture {
     let input: Option<Value> = serde_json::from_str(stdin.trim_start_matches('\u{feff}').trim())
         .ok()
         .filter(Value::is_object);
     let (snapshot, written) = match &input {
-        Some(input) => merge_into_snapshot(account_id, input, ctx),
+        Some(input) => merge_into_snapshot(account_id, fingerprint, input, ctx),
         None => (None, false),
     };
     let model = input
@@ -395,6 +412,9 @@ pub fn statusline_windows(input: &Value) -> Vec<UsageWindow> {
     };
     let mut windows = Vec::new();
     for (name, entry) in limits {
+        if !burndeck_core::model::safe_metadata(name) {
+            continue;
+        }
         let Some(entry) = entry.as_object() else {
             continue;
         };
@@ -494,17 +514,34 @@ fn session_key(session_id: Option<&str>) -> String {
 
 /// Apply one stdin document to the stored snapshot. Returns the snapshot
 /// as it stands afterwards and whether the file was written.
-fn merge_into_snapshot(account_id: &str, input: &Value, ctx: &Ctx) -> (Option<Reading>, bool) {
+fn merge_into_snapshot(
+    account_id: &str,
+    fingerprint: u64,
+    input: &Value,
+    ctx: &Ctx,
+) -> (Option<Reading>, bool) {
     let now = ctx.now;
     let path = snapshot_path(&ctx.data_dir, account_id);
+    let Ok(_guard) = util::file_lock(&path.with_extension("lock"), Duration::from_millis(1200))
+    else {
+        let mut r = Reading::new(SourceKind::Official, METHOD_STATUSLINE, now);
+        r.windows = statusline_windows(input);
+        return (Some(r), false);
+    };
     let state_path = side_path(&ctx.data_dir, account_id, "capture");
     // A missing, torn or foreign file is "no snapshot yet".
-    let previous: Option<Reading> = store::load_reading(&path).ok().flatten();
+    let previous = load_snapshot(&path, fingerprint).ok().flatten();
     let mut state: CaptureState = store::read_json(&state_path)
         .ok()
         .flatten()
         .unwrap_or_default();
 
+    if state.fingerprint != Some(fingerprint) || previous.is_none() {
+        state = CaptureState {
+            fingerprint: Some(fingerprint),
+            ..Default::default()
+        };
+    }
     let session = session_key(input.get("session_id").and_then(Value::as_str));
     let api_ms = input
         .pointer("/cost/total_api_duration_ms")
@@ -563,7 +600,15 @@ fn merge_into_snapshot(account_id: &str, input: &Value, ctx: &Ctx) -> (Option<Re
     let mut reading = Reading::new(SourceKind::Official, METHOD_STATUSLINE, now);
     reading.windows = windows;
 
-    if store::save_reading(&path, &reading).is_err() {
+    if store::write_json_atomic(
+        &path,
+        &Snapshot {
+            fingerprint: Some(fingerprint),
+            reading: reading.clone(),
+        },
+    )
+    .is_err()
+    {
         // Still worth showing; the next call tries again.
         return (Some(reading), false);
     }
@@ -597,6 +642,7 @@ fn merge_into_snapshot(account_id: &str, input: &Value, ctx: &Ctx) -> (Option<Re
 /// is the model name alone.
 pub fn statusline_text(model: Option<&str>, snapshot: Option<&Reading>, now: EpochSecs) -> String {
     let model: String = model
+        .filter(|s| burndeck_core::model::safe_metadata(s))
         .unwrap_or("")
         .chars()
         .filter(|c| !c.is_control())
@@ -635,19 +681,27 @@ pub fn statusline_text(model: Option<&str>, snapshot: Option<&Reading>, now: Epo
 /// The `statusLine.command` text that makes Claude Code call
 /// `<exe> statusline --account <id>`.
 ///
-/// The path is written with forward slashes: Claude Code runs the command
-/// through Git Bash when it is installed, and Git Bash eats backslashes
-/// (`probes/claude-official/NOTES.md`). A path with a space is quoted, which
-/// Git Bash accepts; whether PowerShell (used when Git Bash is missing)
-/// does was not tested.
+/// Leave a drive or home prefix in command position. A wholly quoted
+/// executable is a string expression in PowerShell. Both shells concatenate
+/// the literal tail, including spaces, dollars and parentheses.
 pub fn statusline_command(exe: &Path, account_id: &str) -> String {
     let path = exe.to_string_lossy().replace('\\', "/");
-    let path = if path.contains(' ') {
-        format!("\"{path}\"")
+    let split = if path.as_bytes().get(1) == Some(&b':') && path.as_bytes().get(2) == Some(&b'/') {
+        3
+    } else if path.starts_with("~/") || path.starts_with("//") || path.starts_with("./") {
+        2
+    } else if path.starts_with('/') {
+        1
     } else {
-        path
+        0
     };
-    format!("{path} statusline --account {}", file_stem(account_id))
+    let (prefix, tail) = path.split_at(split);
+    let prefix = if prefix.is_empty() { "./" } else { prefix };
+    let escaped = tail.replace('\'', r#"'"'"'"#);
+    format!(
+        "{prefix}'{escaped}' statusline --account {}",
+        file_stem(account_id)
+    )
 }
 
 /// The statusline command currently registered in the account's
@@ -662,17 +716,32 @@ pub fn configured_statusline_command(account: &AccountConfig, ctx: &Ctx) -> Opti
     }
     let settings: Settings =
         util::read_json_capped(&settings_path(account, ctx), util::MAX_SMALL_FILE).ok()?;
-    let command = settings
-        .status_line?
-        .get("command")?
-        .as_str()?
-        .trim()
-        .to_string();
+    let command = settings.status_line?.get("command")?.as_str()?.to_string();
     (!command.is_empty()).then_some(command)
 }
 
 // ---------------------------------------------------------------------------
 // official b: the snapshot reader
+
+#[derive(Serialize, Deserialize)]
+struct Snapshot {
+    #[serde(default)]
+    fingerprint: Option<u64>,
+    #[serde(flatten)]
+    reading: Reading,
+}
+
+/// Only a snapshot captured for this profile may supply usage or freshness.
+pub fn bound_snapshot(account: &AccountConfig, ctx: &Ctx) -> Result<Option<Reading>, StoreError> {
+    let path = snapshot_path(&ctx.data_dir, &account.id);
+    load_snapshot(&path, ctx.fingerprint(account))
+}
+
+fn load_snapshot(path: &Path, fingerprint: u64) -> Result<Option<Reading>, StoreError> {
+    Ok(store::read_json::<Snapshot>(path)?
+        .filter(|s| s.fingerprint == Some(fingerprint))
+        .map(|s| s.reading))
+}
 
 /// Read an account's statusline snapshot as it was captured: `as_of` is the
 /// capture time and the windows are passed on as stored (core decides what
@@ -683,7 +752,11 @@ pub fn configured_statusline_command(account: &AccountConfig, ctx: &Ctx) -> Opti
 /// - a damaged file: `parse`.
 pub fn read_snapshot(account_id: &str, data_dir: &Path) -> Result<Reading, FetchError> {
     let path = snapshot_path(data_dir, account_id);
-    let mut reading = match store::load_reading(&path) {
+    snapshot_result(store::load_reading(&path))
+}
+
+fn snapshot_result(result: Result<Option<Reading>, StoreError>) -> Result<Reading, FetchError> {
+    let mut reading = match result {
         Ok(Some(reading)) => reading,
         Ok(None) => return Err(FetchError::unknown(NO_SNAPSHOT_DETAIL)),
         Err(StoreError::Format(_)) => {
@@ -756,18 +829,18 @@ impl OauthBlock {
 }
 
 /// `max` + `default_claude_max_5x` → `max 5x` (the wording `detect` uses).
-fn plan_label(subscription: Option<&str>, tier: Option<&str>) -> Option<String> {
-    let subscription = subscription.map(str::trim).filter(|s| !s.is_empty())?;
-    let multiplier = tier.and_then(|t| {
-        t.split('_').find(|part| {
-            part.len() >= 2
-                && part.ends_with('x')
-                && part[..part.len() - 1].bytes().all(|b| b.is_ascii_digit())
-        })
-    });
+pub(crate) fn plan_label(subscription: Option<&str>, tier: Option<&str>) -> Option<String> {
+    let plan = subscription?.trim().to_ascii_lowercase();
+    if !matches!(
+        plan.as_str(),
+        "free" | "pro" | "max" | "team" | "enterprise" | "business" | "premium"
+    ) {
+        return None;
+    }
+    let multiplier = tier.and_then(|t| t.split('_').find(|p| matches!(*p, "5x" | "20x")));
     Some(match multiplier {
-        Some(m) => format!("{subscription} {m}"),
-        None => subscription.to_string(),
+        Some(m) => format!("{plan} {m}"),
+        None => plan,
     })
 }
 
@@ -870,7 +943,7 @@ pub struct AuthStatus {
     #[serde(default)]
     pub subscription: bool,
     /// Plan tier, `max 5x` / `pro`; the same wording as `detect`.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "burndeck_core::model::de_plan")]
     pub plan: Option<String>,
     /// When the stored login itself runs out, if the CLI says so (`null` on
     /// the probed account).
@@ -945,7 +1018,7 @@ pub fn parse_auth_status(stdout: &str, checked_at: EpochSecs) -> Result<AuthStat
     Ok(AuthStatus {
         logged_in,
         subscription: logged_in && word(&doc.auth_method).as_deref() == Some("claude.ai"),
-        plan: plan.filter(|_| logged_in),
+        plan: plan.filter(|p| logged_in && burndeck_core::model::safe_metadata(p)),
         login_expires_at: doc
             .login_expires_at
             .as_ref()
@@ -958,6 +1031,8 @@ pub fn parse_auth_status(stdout: &str, checked_at: EpochSecs) -> Result<AuthStat
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct CliState {
     #[serde(default)]
+    fingerprint: Option<u64>,
+    #[serde(default)]
     auth: Option<AuthStatus>,
     /// When `claude -p "/usage"` last reported a rate limit.
     #[serde(default)]
@@ -969,6 +1044,19 @@ fn load_cli_state(account_id: &str, data_dir: &Path) -> CliState {
         .ok()
         .flatten()
         .unwrap_or_default()
+}
+
+fn profile_cli_state(account: &AccountConfig, ctx: &Ctx) -> CliState {
+    let fingerprint = Some(ctx.fingerprint(account));
+    let state = load_cli_state(&account.id, &ctx.data_dir);
+    if state.fingerprint == fingerprint {
+        state
+    } else {
+        CliState {
+            fingerprint,
+            ..Default::default()
+        }
+    }
 }
 
 fn save_cli_state(account_id: &str, data_dir: &Path, state: &CliState) {
@@ -984,7 +1072,7 @@ fn save_cli_state(account_id: &str, data_dir: &Path, state: &CliState) {
 ///   unless a snapshot was captured after it.
 pub fn refresh_auth_status(account: &AccountConfig, ctx: &Ctx) -> Result<AuthStatus, FetchError> {
     let status = auth_status(account, ctx)?;
-    let mut state = load_cli_state(&account.id, &ctx.data_dir);
+    let mut state = profile_cli_state(account, ctx);
     state.auth = Some(status.clone());
     save_cli_state(&account.id, &ctx.data_dir, &state);
     Ok(status)
@@ -1029,7 +1117,9 @@ fn row_scope_name(scope: Option<&Value>) -> Option<String> {
             Value::Object(object) => text(object, "display_name").or_else(|| text(object, "id")),
             _ => None,
         }?;
-        let name: String = name.chars().filter(|c| !c.is_control()).take(48).collect();
+        if !burndeck_core::model::safe_metadata(name) {
+            return Some("other".into());
+        }
         let name = name.trim().to_string();
         (!name.is_empty()).then_some(name)
     })
@@ -1373,7 +1463,7 @@ fn official_with(
     ctx: &Ctx,
     active: &dyn Fn(&AccountConfig, &Ctx) -> Result<Reading, FetchError>,
 ) -> Result<Reading, FetchError> {
-    let mut cli = load_cli_state(&account.id, &ctx.data_dir);
+    let mut cli = profile_cli_state(account, ctx);
     let plan = cli
         .auth
         .as_ref()
@@ -1386,7 +1476,7 @@ fn official_with(
         reading
     };
 
-    let mut snapshot = read_snapshot(&account.id, &ctx.data_dir).map(&with_plan);
+    let mut snapshot = snapshot_result(bound_snapshot(account, ctx)).map(&with_plan);
     // Logged out at the last check, and nothing captured since: the old
     // numbers belong to a login that is gone.
     if let Some(auth) = cli.auth.as_ref().filter(|a| !a.logged_in) {
@@ -1424,6 +1514,9 @@ fn official_with(
 
     let fetched = active(account, ctx);
     let rate_limited = matches!(&fetched, Err(e) if e.class == FetchErrorClass::RateLimited);
+    if rate_limited {
+        ctx.note_limit();
+    }
     if rate_limited || cli.usage_rate_limited_at.is_some() {
         cli.usage_rate_limited_at = rate_limited.then_some(ctx.now);
         save_cli_state(&account.id, &ctx.data_dir, &cli);
@@ -1497,7 +1590,10 @@ fn unofficial_with(
         Err(error) if error.class == FetchErrorClass::RateLimited => return first,
         _ => {}
     }
-    match cached_usage(&state_file(account, ctx)).map(&with_plan) {
+    if ctx.children.cancelled() {
+        return first;
+    }
+    match cached_usage(&state_file(account, ctx), &dir).map(&with_plan) {
         Ok(reading) if reading.is_usable() => Ok(reading),
         _ => first,
     }
@@ -1572,7 +1668,7 @@ fn send_oauth_usage(credentials: &OauthCredentials, ctx: &Ctx) -> Result<OauthRe
         .header("Authorization", &bearer)
         .header("anthropic-beta", OAUTH_BETA_HEADER)
         .header("Accept", "application/json")
-        .send()?;
+        .send_in(&ctx.children)?;
     Ok(OauthReply {
         status: response.status,
         body: response.body,
@@ -1640,17 +1736,24 @@ pub fn reading_from_cache_block(block: &Value) -> Result<Reading, FetchError> {
     reading_from_usage(utilization, SourceKind::Unofficial, METHOD_CLI_CACHE, as_of)
 }
 
-/// Read the cache block out of a CLI state file (`.claude.json`). Only the
-/// two fields of the block that are needed are kept; the account id next
-/// to them and everything else in the file is skipped by the parser.
-fn cached_usage(state_file: &Path) -> Result<Reading, FetchError> {
+/// Compare the login and cache in memory, discarding both identifiers.
+fn cached_usage(state_file: &Path, dir: &Path) -> Result<Reading, FetchError> {
+    #[derive(Deserialize)]
+    struct Login {
+        #[serde(rename = "accountUuid")]
+        uuid: Option<String>,
+    }
     #[derive(Deserialize)]
     struct StateFile {
+        #[serde(rename = "oauthAccount")]
+        login: Option<Login>,
         #[serde(default, rename = "cachedUsageUtilization")]
         cached: Option<CacheBlock>,
     }
     #[derive(Deserialize)]
     struct CacheBlock {
+        #[serde(rename = "accountUuid")]
+        uuid: Option<String>,
         #[serde(default, rename = "fetchedAtMs")]
         fetched_at: Option<Value>,
         #[serde(default)]
@@ -1664,6 +1767,31 @@ fn cached_usage(state_file: &Path) -> Result<Reading, FetchError> {
     let Some(block) = file.cached else {
         return Err(FetchError::unsupported("no cached usage in the CLI state"));
     };
+    #[derive(Deserialize)]
+    struct CredentialLogin {
+        #[serde(rename = "claudeAiOauth")]
+        oauth: Option<Login>,
+    }
+    // Some CLI builds also identify the active login in the credentials.
+    // If both sources exist they must agree, including after a login switch.
+    let credentials: CredentialLogin =
+        util::read_json_capped(&dir.join(".credentials.json"), util::MAX_SMALL_FILE)
+            .map_err(|_| FetchError::unsupported("no matching stored login"))?;
+    let credential_id = credentials
+        .oauth
+        .ok_or_else(|| FetchError::unsupported("no matching stored login"))?
+        .uuid;
+    let state_id = file.login.and_then(|login| login.uuid);
+    if credential_id.is_some() && state_id.is_some() && credential_id != state_id {
+        return Err(FetchError::unsupported("login changed"));
+    }
+    let login = credential_id.or(state_id);
+    if login
+        .as_deref()
+        .is_none_or(|id| id.trim().is_empty() || Some(id) != block.uuid.as_deref())
+    {
+        return Err(FetchError::unsupported("no matching cached usage"));
+    }
     let block = serde_json::json!({
         "fetchedAtMs": block.fetched_at,
         "utilization": block.utilization,

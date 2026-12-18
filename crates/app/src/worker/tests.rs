@@ -151,11 +151,11 @@ fn passive_snapshot_round_saves_once_and_restart_restores_the_board() {
     let mut worker = Worker::prepare(paths.clone(), ctx.clone());
     assert_eq!(worker.schedules.len(), 1);
     worker.round(false);
-    let saved = state(&paths, &a.id);
+    let saved = state(&paths, &a.id, ctx.fingerprint(&a));
     assert_eq!(saved.last_reading.as_ref().unwrap().as_of, ctx.now);
     assert!(!paths.account_state_file("manual").exists());
     worker.round(true);
-    assert_eq!(saved, state(&paths, &a.id));
+    assert_eq!(saved, state(&paths, &a.id, ctx.fingerprint(&a)));
     worker.schedules[0].earliest = ctx.now;
     worker.round(true);
     assert_eq!(
@@ -173,7 +173,192 @@ fn passive_snapshot_round_saves_once_and_restart_restores_the_board() {
     assert_eq!(snapshot.board.accounts[1].trust, Trust::Manual);
     assert_eq!(snapshot.board.next, Some(0));
     let log = fs::read_to_string(paths.log_file()).unwrap();
-    assert_eq!(log.matches("fetch ok").count(), 2);
+    assert_eq!(
+        log.matches("fetch ok").count(),
+        1,
+        "disk admission still applies"
+    );
     assert!(!log.contains(&a.id));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn backoff_blocks_manual_refresh_and_never_shortens_an_interval() {
+    for source in [
+        SourcePref::Official,
+        SourcePref::Unofficial,
+        SourcePref::OfficialThenUnofficial,
+    ] {
+        let a = account(Provider::Codex, source);
+        for (minutes, delay) in [(10, 1200), (1440, 86400)] {
+            let mut slot = schedule(&a);
+            slot.finish(&a, minutes, 0, true, 0.0);
+            assert_eq!(slot.due, delay);
+            assert!(slot.select(&a, delay - 1, true).is_none());
+            assert!(slot.select(&a, delay, true).is_some());
+        }
+    }
+}
+
+#[test]
+fn abandoned_reservation_survives_restart_and_cli_force_is_explicit() {
+    let home = crate::test_dir("reservation");
+    let paths = Paths::in_folder(&home);
+    let ctx = isolated(&paths);
+    for (provider, source, gap) in [
+        (Provider::Gemini, SourcePref::Official, 300),
+        (Provider::Claude, SourcePref::Unofficial, 600),
+    ] {
+        let mut a = account(provider, source);
+        a.poll_minutes = Some(10);
+        let config = Config {
+            accounts: vec![a.clone()],
+            ..Default::default()
+        };
+        config.save(&paths.config).unwrap();
+        let mut slot = Schedule::new(&a, &AccountState::new(&a.id), 10, ctx.now);
+        let (held, _) = Reservation::begin(&ctx, &a, &mut slot, 10, false, false).unwrap();
+        assert!(Reservation::begin(&ctx, &a, &mut slot, 10, false, false).is_err());
+        drop(held);
+        let later = ctx.clone().with_now(ctx.now + 1);
+        let worker = Worker::prepare(paths.clone(), later.clone());
+        assert_eq!(worker.schedules[0].due, ctx.now + gap);
+        if source == SourcePref::Unofficial {
+            assert_eq!(
+                fetch(&config, &a, &later, false).unwrap_err().class,
+                FetchErrorClass::RateLimited
+            );
+            assert_eq!(
+                fetch(&config, &a, &later, true).unwrap_err().class,
+                FetchErrorClass::SignIn
+            );
+            assert_eq!(
+                fetch(&config, &a, &later, false).unwrap_err().class,
+                FetchErrorClass::RateLimited
+            );
+        }
+        assert!(!paths.account_state_file(&a.id).exists());
+    }
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn lenient_startup_warns_but_strict_cli_identifies_bad_entries() {
+    let home = crate::test_dir("repair");
+    let paths = Paths::in_folder(&home);
+    fs::create_dir_all(paths.config.parent().unwrap()).unwrap();
+    fs::write(
+        &paths.config,
+        r#"
+[[accounts]]
+id="one"
+provider="claude"
+initial="A"
+manual=true
+[[accounts]]
+id="two"
+provider="codex"
+initial="C"
+manual=true
+[[accounts]]
+id="three"
+provider="grok"
+manual=true
+[[accounts]]
+id="secret@example.invalid"
+provider="broken"
+"#,
+    )
+    .unwrap();
+    let ctx = isolated(&paths);
+    let model = load_model(&paths, &ctx);
+    assert_eq!(model.states.len(), 3);
+    assert!(model.config_problem.is_some());
+    let msg = diagnostic(&paths, &config_or_detect(&paths, &ctx).unwrap_err());
+    assert!(msg.contains("accounts[3]") && msg.contains("accounts[4]") && !msg.contains("secret"));
+    assert!(!fs::read_to_string(paths.log_file())
+        .unwrap()
+        .contains("secret"));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn alias_reuse_clears_readings_history_and_schedules_on_reload_and_restart() {
+    for reload in [true, false] {
+        let home = crate::test_dir("identity");
+        let paths = Paths::in_folder(&home);
+        let ctx = isolated(&paths);
+        let a = account(Provider::Claude, SourcePref::Official);
+        let mut config = Config {
+            accounts: vec![a.clone()],
+            ..Default::default()
+        };
+        config.save(&paths.config).unwrap();
+        let mut worker = Worker::prepare(paths.clone(), ctx.clone());
+        let input = serde_json::json!({"rate_limits":{"seven_day":{"used_percentage":14,"resets_at":ctx.now+DAY}}});
+        assert!(claude::capture_for(&a, &input.to_string(), &ctx).written);
+        worker.round(false);
+        assert_eq!(worker.shared.read(|m| m.history.len()), 1);
+        if reload {
+            config.accounts[0].provider = Provider::Codex;
+        } else {
+            config.accounts[0].config_dir = Some("~/.claude-b".into());
+        }
+        config.save(&paths.config).unwrap();
+        if reload {
+            worker.stamp = None;
+            worker.tick(ctx.now);
+        } else {
+            worker = Worker::prepare(paths.clone(), ctx.clone());
+        }
+        worker.shared.read(|m| {
+            assert!(m.states[0].last_reading.is_none() && m.history.is_empty());
+            assert_eq!(m.next_refresh, Some(ctx.now));
+        });
+        assert!(History::load(&paths.history_file()).unwrap().is_empty());
+        fs::remove_dir_all(home).unwrap();
+    }
+}
+
+#[test]
+fn successful_fallback_does_not_reset_persisted_limits() {
+    let home = crate::test_dir("mixed-limit");
+    let paths = Paths::in_folder(&home);
+    let mut ctx = isolated(&paths);
+    let a = account(Provider::Claude, SourcePref::OfficialThenUnofficial);
+    let config = Config {
+        accounts: vec![a.clone()],
+        ..Default::default()
+    };
+    config.save(&paths.config).unwrap();
+    for delay in [1200, 2400] {
+        let worker = Worker::prepare(paths.clone(), ctx.clone());
+        let mut slot = worker.schedules[0].clone();
+        let (held, selected) = Reservation::begin(&ctx, &a, &mut slot, 10, false, false).unwrap();
+        let pair = burndeck_collect::Collector {
+            provider: Provider::Claude,
+            official: |_, _| Err(FetchError::rate_limited("429")),
+            unofficial: |_, ctx| {
+                Ok(
+                    Reading::new(SourceKind::Unofficial, "mock", ctx.now).with_window(
+                        burndeck_core::UsageWindow::from_percent("주간", Some(10080), 10.0),
+                    ),
+                )
+            },
+        };
+        let report = fetch_report(&pair, &selected, &ctx);
+        slot.finish(&selected, 10, ctx.now, report.rate_limited, 0.5);
+        assert_eq!(slot.due, ctx.now + delay);
+        held.finish(&slot).unwrap();
+        worker.persist(&a, report.result, ctx.now);
+        let later = ctx.clone().with_now(ctx.now + 601);
+        let restored = Worker::prepare(paths.clone(), later.clone());
+        assert!(restored.schedules[0].select(&a, later.now, true).is_none());
+        assert_eq!(
+            fetch(&config, &a, &later, false).unwrap_err().class,
+            FetchErrorClass::RateLimited
+        );
+        ctx.now += delay;
+    }
     fs::remove_dir_all(home).unwrap();
 }

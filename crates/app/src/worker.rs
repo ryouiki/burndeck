@@ -5,16 +5,29 @@ use std::io::{self, Write};
 use std::thread::JoinHandle;
 use std::time::{Duration, SystemTime};
 
-use burndeck_collect::{detect, fetch_account, util::now_epoch, Ctx};
+use burndeck_collect::{collector, detect, fetch_report, util::now_epoch, Ctx};
+
+mod autostart;
+mod cooldown;
 use burndeck_core::config::jittered_poll_secs;
 use burndeck_core::time::{DAY, HOUR, MINUTE};
 use burndeck_core::{
     store, AccountConfig, AccountState, Config, ConfigError, EpochSecs, FetchError,
     FetchErrorClass, History, Provider, Reading, SourceKind, SourcePref,
 };
+use cooldown::Reservation;
 
 use crate::model::{system_millis, Model, Shared, Wake};
 use crate::paths::Paths;
+
+/// Earliest time any polled account accepts a manual refresh again.
+fn manual_retry_at(schedules: &[Schedule], config: &Config, now: EpochSecs) -> Option<EpochSecs> {
+    schedules
+        .iter()
+        .filter_map(|s| config.account(&s.id).and_then(|a| s.manual_ready_at(a)))
+        .min()
+        .map(|t| t.max(now))
+}
 
 #[cfg(test)]
 mod tests;
@@ -60,8 +73,59 @@ pub(crate) fn problem(error: &ConfigError) -> &'static str {
     }
 }
 
-fn state(paths: &Paths, id: &str) -> AccountState {
-    store::load_state_or_new(&paths.account_state_file(id), id)
+fn state(paths: &Paths, id: &str, fingerprint: u64) -> AccountState {
+    let path = paths.account_state_file(id);
+    let saved = store::load_state_or_new(&path, id);
+    if saved.fingerprint == Some(fingerprint) {
+        return saved;
+    }
+    let mut fresh = AccountState::new(id);
+    fresh.fingerprint = Some(fingerprint);
+    if path.exists() && store::save_state(&path, &fresh).is_err() {
+        paths.log("state invalidation failed");
+    }
+    fresh
+}
+
+fn bind_history(paths: &Paths, history: &mut History, states: &[AccountState]) {
+    let mut removed = 0;
+    for state in states {
+        if let Some(key) = state.fingerprint {
+            removed += history.bind(&state.id, key);
+        }
+    }
+    if removed > 0 && history.save(&paths.history_file()).is_err() {
+        paths.log("history invalidation failed");
+    }
+}
+
+fn startup_config(paths: &Paths, ctx: &Ctx) -> Result<(Config, Vec<String>), ConfigError> {
+    match Config::load_lenient(&paths.config) {
+        Err(ConfigError::NotFound) => config_or_detect(paths, ctx).map(|c| (c, vec![])),
+        result => result,
+    }
+}
+
+/// Report only validated section positions. TOML and repair messages can
+/// otherwise include literal keys, values, user names or paths.
+pub(crate) fn diagnostic(paths: &Paths, error: &ConfigError) -> String {
+    let mut message = problem(error).to_owned();
+    if let Ok((_, warnings)) = Config::load_lenient(&paths.config) {
+        let mut places = Vec::new();
+        for warning in warnings {
+            if let Some(n) = warning
+                .strip_prefix("accounts[")
+                .and_then(|s| s.split(']').next())
+                .and_then(|s| s.parse::<usize>().ok())
+            {
+                if !places.contains(&n) {
+                    places.push(n);
+                    message.push_str(&format!(" accounts[{n}]"));
+                }
+            }
+        }
+    }
+    message
 }
 
 fn prune(paths: &Paths, history: &mut History, now: EpochSecs) {
@@ -71,21 +135,27 @@ fn prune(paths: &Paths, history: &mut History, now: EpochSecs) {
 }
 
 fn load_model(paths: &Paths, ctx: &Ctx) -> Model {
-    let (config, error) = match config_or_detect(paths, ctx) {
-        Ok(config) => (config, None),
+    let (config, error) = match startup_config(paths, ctx) {
+        Ok((config, warnings)) if warnings.is_empty() => (config, None),
+        Ok((config, _)) => {
+            let warning = "config.toml 일부 항목을 복구하거나 건너뛰었습니다. doctor로 확인하세요.";
+            paths.log(warning);
+            (config, Some(warning))
+        }
         Err(e) => {
             paths.log(problem(&e));
             (Config::default(), Some(problem(&e)))
         }
     };
-    let states = config
+    let states: Vec<_> = config
         .enabled_accounts()
-        .map(|a| state(paths, &a.id))
+        .map(|a| state(paths, &a.id, ctx.fingerprint(a)))
         .collect();
     let mut history = History::load(&paths.history_file()).unwrap_or_else(|_| {
         paths.log("history read failed");
         History::new()
     });
+    bind_history(paths, &mut history, &states);
     prune(paths, &mut history, ctx.now);
     Model {
         config_problem: error,
@@ -93,16 +163,25 @@ fn load_model(paths: &Paths, ctx: &Ctx) -> Model {
     }
 }
 
-/// The CLI and rail both pass the effective interval down to Claude's
-/// freshness check, including a non-default global poll_minutes.
+/// A diagnostic shares reservations with the rail, never its readings.
 pub(crate) fn fetch(
     config: &Config,
     account: &AccountConfig,
     ctx: &Ctx,
+    force: bool,
 ) -> Result<Reading, FetchError> {
-    let mut resolved = account.clone();
-    resolved.poll_minutes = Some(config.poll_minutes_for(account));
-    fetch_account(&resolved, ctx)
+    if !account.is_polled() {
+        return Err(FetchError::unsupported("account is manual or disabled"));
+    }
+    let minutes = config.poll_minutes_for(account);
+    let mut slot = Schedule::new(account, &AccountState::new(&account.id), minutes, ctx.now);
+    let (reservation, selected) =
+        Reservation::begin(ctx, account, &mut slot, minutes, force, true)?;
+    let report = fetch_report(&collector(account.provider), &selected, ctx);
+    let now = now_epoch();
+    slot.finish(&selected, minutes, now, report.rate_limited, 0.5);
+    reservation.finish(&slot)?;
+    report.result
 }
 
 fn minimum_gap(provider: Provider) -> i64 {
@@ -116,6 +195,7 @@ fn minimum_gap(provider: Provider) -> i64 {
 #[derive(Clone)]
 struct Schedule {
     id: String,
+    fingerprint: Option<u64>,
     due: EpochSecs,
     earliest: EpochSecs,
     unofficial_after: EpochSecs,
@@ -126,6 +206,7 @@ impl Schedule {
     fn new(account: &AccountConfig, state: &AccountState, minutes: u32, now: EpochSecs) -> Self {
         let mut schedule = Self {
             id: account.id.clone(),
+            fingerprint: state.fingerprint,
             due: now,
             earliest: now,
             unofficial_after: now,
@@ -149,13 +230,32 @@ impl Schedule {
         schedule
     }
 
+    /// The earliest moment [`Schedule::select`] would accept a manual
+    /// request for this account, or `None` when it never polls.
+    fn manual_ready_at(&self, account: &AccountConfig) -> Option<EpochSecs> {
+        if !account.is_polled() {
+            return None;
+        }
+        let mut at = self.earliest;
+        if self.backoff > 0 {
+            at = at.max(self.due);
+        }
+        if account.source == SourcePref::Unofficial {
+            at = at.max(self.unofficial_after);
+        }
+        Some(at)
+    }
+
     fn select(
         &self,
         account: &AccountConfig,
         now: EpochSecs,
         manual: bool,
     ) -> Option<AccountConfig> {
-        if !account.is_polled() || now < self.earliest || (!manual && now < self.due) {
+        if !account.is_polled()
+            || now < self.earliest
+            || ((!manual || self.backoff > 0) && now < self.due)
+        {
             return None;
         }
         let mut selected = account.clone();
@@ -181,13 +281,19 @@ impl Schedule {
         let mut delay = jittered_poll_secs(minutes, unit);
         self.earliest = now + minimum_gap(account.provider);
         if account.source.allows(SourceKind::Unofficial) {
-            // fetch_account can hide a failed fallback behind the first error.
             // Reserve the full interval whenever that fallback was permitted.
             self.unofficial_after = now + nominal;
             delay = delay.max(nominal);
         }
         if limited {
-            self.backoff = (2 * self.backoff.max(delay)).min(2 * HOUR);
+            let previous = if self.backoff == 0 {
+                nominal
+            } else {
+                self.backoff
+            };
+            self.backoff = previous
+                .saturating_mul(2)
+                .clamp(nominal, (2 * HOUR).max(nominal));
             delay = self.backoff;
         } else {
             self.backoff = 0;
@@ -203,7 +309,7 @@ fn next(schedules: &[Schedule]) -> Option<EpochSecs> {
     schedules.iter().map(|s| s.due).min()
 }
 
-fn schedules(model: &Model, now: EpochSecs) -> Vec<Schedule> {
+fn schedules(model: &Model, ctx: &Ctx, now: EpochSecs) -> Vec<Schedule> {
     model
         .config
         .enabled_accounts()
@@ -214,7 +320,10 @@ fn schedules(model: &Model, now: EpochSecs) -> Vec<Schedule> {
                 .iter()
                 .find(|s| s.id == a.id)
                 .expect("loaded enabled account");
-            Schedule::new(a, state, model.config.poll_minutes_for(a), now)
+            let minutes = model.config.poll_minutes_for(a);
+            let mut slot = Schedule::new(a, state, minutes, now);
+            Reservation::restore(ctx, a, &mut slot, minutes, now);
+            slot
         })
         .collect()
 }
@@ -237,7 +346,10 @@ impl Worker {
     pub fn prepare(paths: Paths, mut ctx: Ctx) -> Self {
         let stamp = modified(&paths);
         let mut model = load_model(&paths, &ctx);
-        let schedules = schedules(&model, ctx.now);
+        if model.config_problem.is_none() {
+            autostart::apply(&paths, model.config.rail.autostart);
+        }
+        let schedules = schedules(&model, &ctx, ctx.now);
         model.next_refresh = next(&schedules);
         let shared = Shared::new(model);
         ctx.children = shared.children();
@@ -297,42 +409,61 @@ impl Worker {
                 return;
             }
         };
-        // Load newly added accounts outside the model lock. Keep existing
-        // in-memory readings even when the previous disk write failed.
-        let states = config
+        autostart::apply(&self.paths, config.rail.autostart);
+        // Resolve paths and read files without holding the UI model lock.
+        let mut history = self.shared.read(|m| m.history.clone());
+        let states: Vec<_> = config
             .enabled_accounts()
             .map(|a| {
+                let key = self.ctx.fingerprint(a);
                 self.shared
-                    .read(|m| m.states.iter().find(|s| s.id == a.id).cloned())
-                    .unwrap_or_else(|| state(&self.paths, &a.id))
+                    .read(|m| {
+                        m.states
+                            .iter()
+                            .find(|s| s.id == a.id && s.fingerprint == Some(key))
+                            .cloned()
+                    })
+                    .unwrap_or_else(|| state(&self.paths, &a.id, key))
             })
             .collect();
-        self.shared.update(|m| {
-            let old = std::mem::replace(&mut m.config, config);
-            m.states = states;
-            m.config_problem = None;
-            let mut updated = schedules(m, now);
-            for slot in &mut updated {
-                if let Some(previous) = self.schedules.iter().find(|s| s.id == slot.id) {
-                    if old.account(&slot.id) == m.config.account(&slot.id)
-                        && old.general == m.config.general
+        bind_history(&self.paths, &mut history, &states);
+        let model = Model::new(config, states, history);
+        let mut updated = schedules(&model, &self.ctx, now);
+        for slot in &mut updated {
+            if let Some(previous) = self
+                .schedules
+                .iter()
+                .find(|s| s.id == slot.id && s.fingerprint == slot.fingerprint)
+            {
+                if self.shared.read(|m| {
+                    m.config.account(&slot.id) == model.config.account(&slot.id)
+                        && m.config.general == model.config.general
+                }) {
+                    *slot = previous.clone();
+                } else {
+                    slot.earliest = slot.earliest.max(previous.earliest);
+                    slot.unofficial_after = slot.unofficial_after.max(previous.unofficial_after);
+                    slot.due = slot.due.max(slot.earliest);
+                    if previous.backoff > 0 {
+                        slot.due = slot.due.max(previous.due);
+                        slot.backoff = previous.backoff;
+                    }
+                    if model
+                        .config
+                        .account(&slot.id)
+                        .is_some_and(|a| a.source == SourcePref::Unofficial)
                     {
-                        *slot = previous.clone();
-                    } else {
-                        slot.earliest = slot.earliest.max(previous.earliest);
-                        slot.unofficial_after =
-                            slot.unofficial_after.max(previous.unofficial_after);
-                        slot.due = slot.due.max(slot.earliest);
-                        if m.config
-                            .account(&slot.id)
-                            .is_some_and(|a| a.source == SourcePref::Unofficial)
-                        {
-                            slot.due = slot.due.max(slot.unofficial_after);
-                        }
+                        slot.due = slot.due.max(slot.unofficial_after);
                     }
                 }
             }
-            self.schedules = updated;
+        }
+        self.schedules = updated;
+        self.shared.update(|m| {
+            m.config = model.config;
+            m.states = model.states;
+            m.history = model.history;
+            m.config_problem = None;
             m.next_refresh = next(&self.schedules);
         });
         self.paths.log("config reloaded");
@@ -364,22 +495,34 @@ impl Worker {
                 started = true;
             }
             self.ctx.now = now_epoch();
-            let result = fetch(&config, &account, &self.ctx);
+            let minutes = config.poll_minutes_for(&account);
+            let Ok((reservation, account)) = Reservation::begin(
+                &self.ctx,
+                &account,
+                &mut self.schedules[i],
+                minutes,
+                false,
+                false,
+            ) else {
+                let slot = &mut self.schedules[i];
+                slot.due = slot.due.max(self.ctx.now + MINUTE);
+                self.paths.log("fetch deferred");
+                continue;
+            };
+            let report = fetch_report(&collector(account.provider), &account, &self.ctx);
+            let now = now_epoch();
+            if self.shared.is_shutting_down() && !report.rate_limited {
+                break;
+            }
+            let unit = self.random();
+            self.schedules[i].finish(&account, minutes, now, report.rate_limited, unit);
+            if reservation.finish(&self.schedules[i]).is_err() {
+                self.paths.log("backoff save failed");
+            }
             if self.shared.is_shutting_down() {
                 break;
             }
-            let now = now_epoch();
-            let limited = result
-                .as_ref()
-                .is_err_and(|e| e.class == FetchErrorClass::RateLimited);
-            let unit = self.random();
-            self.schedules[i].finish(
-                &account,
-                config.poll_minutes_for(&account),
-                now,
-                limited,
-                unit,
-            );
+            let result = report.result;
             self.persist(&account, result, now);
         }
         if started {
@@ -387,7 +530,14 @@ impl Worker {
                 m.last_refresh = Some(now_epoch());
                 m.next_refresh = next(&self.schedules);
                 m.refreshing = false;
+                m.refresh_retry_at = None;
             });
+        } else if manual {
+            // Nothing was eligible: tell the UI the exact moment a manual
+            // refresh can do something again (cooldown, backoff, reservation).
+            if let Some(retry_at) = manual_retry_at(&self.schedules, &config, now_epoch()) {
+                self.shared.refresh_skipped(retry_at);
+            }
         }
     }
 
@@ -409,12 +559,19 @@ impl Worker {
                 .and_then(|r| {
                     model
                         .history
-                        .record_reading(id, r, account.primary_scope.as_deref())
+                        .record_recent(id, r, account.primary_scope.as_deref(), now)
                 });
             (state, sample)
         });
         if let Some(sample) = sample {
-            if store::append_sample(&self.paths.history_file(), id, &sample).is_err() {
+            if store::append_bound_sample(
+                &self.paths.history_file(),
+                id,
+                &sample,
+                state.fingerprint,
+            )
+            .is_err()
+            {
                 self.paths.log("history append failed");
             }
         }

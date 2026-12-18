@@ -27,11 +27,14 @@ Typical flow:
 start:     let (config, warnings) = Config::load_lenient(config_path)?;      // show warnings, keep running
            let rail = config.rail.overlaid(&UiState::load(ui_path));
            let mut history = History::load(history_path)?; history.prune(now);
+           let key = ctx.fingerprint(account); // collect resolves local paths
            let mut state = store::load_state_or_new(dir.join(store::state_file_name(id)), id);
+           if state.fingerprint != Some(key) { state = AccountState::new(id); state.fingerprint = Some(key); }
+           history.bind(id, key);
 collector: fetch(&AccountConfig) -> Result<Reading, FetchError>
 app:       if state.apply(result, now) {                    // true = last_reading changed
                let scope = account.primary_scope.as_deref();
-               if let Some(s) = history.record_reading(id, reading, scope) { store::append_sample(path, id, &s)?; }
+               if let Some(s) = history.record_recent(id, reading, scope, now) { store::append_bound_sample(path, id, &s, state.fingerprint)?; }
            }
            store::save_state(dir.join(store::state_file_name(id)), &state)?;
 ui:        let board = build_board(&config, &states, &history, now, &clock);
@@ -60,7 +63,7 @@ struct Reading { source: SourceKind, method: String, plan: Option<String>, windo
 enum FetchErrorClass { SignIn, Expired, RateLimited, Unsupported, Network, Parse, Unknown }   // .as_str()
 struct FetchError { class, detail: String }
 enum Trust { Live, Stale, RateLimited, SignIn, Unknown, Manual }               // .confidence(): 1.0 / 0.6 / 0
-struct AccountState { id, last_reading, last_error, last_error_at, last_attempt, last_success }
+struct AccountState { id, fingerprint: Option<u64>, last_reading, last_error, last_error_at, last_attempt, last_success }
 ```
 
 **UsageWindow** — build with constructors, which clamp `used` to `0..=1` (NaN / inf -> `None`) and set `kind` from the length:
@@ -76,6 +79,7 @@ struct AccountState { id, last_reading, last_error, last_error_at, last_attempt,
 Chain: `.with_resets_at(t)`, `.with_resets_at_opt(opt)`, `.with_resets_in(now, wait_secs)` (saturating), `.without_sliding_reset(now)`, `.with_scope("fable")`, `.with_kind(kind)` (only when the provider does not state the length but the role is documented), `.with_used_fraction/percent`, `.with_remaining_fraction`.
 
 - `minutes` is `Option<u32>`; pass the known length (`normalize::FIVE_HOURS_MIN`, `WEEK_MIN`, `MONTH_MIN`) whenever the provider only labels the window, otherwise no pace can be computed. `MONTH_MIN` is a nominal 30 days: pass the real length when the provider states it.
+- `safe_metadata` rejects empty text, more than 48 characters, control characters, `@`, six consecutive digits or eight consecutive hexadecimal characters. Constructors and deserialization filter plans, labels and scopes. Invalid labels and scopes become `한도` and `other`.
 - `scope = None` means the overall pool; set a scope for per-model / per-product pools.
 - `without_sliding_reset(now)`: an untouched pool whose "reset time" is just `now + length` (Antigravity; it moves with every call) loses that reset time and becomes "not started". Tolerance 180 s. Call it last.
 - `resets_at` outside the sane range is read as `None` on deserialisation and by `AccountState::apply`.
@@ -149,12 +153,12 @@ Invariants:
 - `accounts` = enabled config accounts in **config order**; never re-sorted. `next` indexes it. States are matched by id; a missing state is `Unknown`; states without a config entry are ignored.
 - Primary windows: `Reading::selection_at(account.primary_scope, now)`.
 - `score = W·100 / max(h, 6) × avail × conf` (`board::score`). `avail = 0` when `locked`; `conf = Trust::confidence()`. **`W < MIN_WASTE` (0.5 %p, shown as "0%") scores 0**; the forecast uses the same threshold, so no ranked account ever reads "0% 버려질 예정".
-- `locked` = short window `used >= 0.95` (`LOCK_AT`) after `effective`; `locked_until` = its reset (may be `None`).
-- Ranking: accounts with `score > 0`, highest first, ties in config order; if any Live account has `score > 0`, the best Live one is rank 1 even when a Stale account scores higher. Ranks 1..=3 only.
-- `rank.is_none() && excluded_reason.is_none()` = positive score outside the top three.
+- When the primary long window is exhausted, show `완소` and suppress the short unlock countdown. Otherwise `locked` means effective short usage is at least 95% (`LOCK_AT`). Its reset supplies `locked_until` when known. Re-evaluate both windows after either resets.
+- Rank positive scores with a known long reset first. Within each group sort by descending score and keep config order for ties. Promote the best Live candidate to rank 1 only within the first nonempty group. A Stale known deadline therefore takes priority over a Live unknown deadline. Only the top three receive ranks.
+- A positive score outside the top three has no exclusion reason unless its reset is unknown. An untouched window gets `미사용 · 리셋 시각 미확인` in the queue or exclusion list.
 - A manual account never shows numbers, fetch times or errors, even if a snapshot exists.
 - `long`/`short`/`pace` are filled whenever a reading exists, including for `SignIn` trust (draw the ring dashed). **`band` and `forecast` are set only for `Live` / `Stale`**: no amber, violet, check or forecast for numbers that do not count.
-- An untouched long window without a reset time (`long.not_started`) has a pace (`W = 1`, `h = T`), can be ranked, and shows `미시작` instead of a countdown. `long.elapsed` is `0.0`, `resets_at` / `hours_left` are `None`.
+- An untouched long window without a reset time (`long.not_started`) has a pace (`W = 1`, `h = T`), can be ranked after known deadlines, and shows `미시작` instead of a countdown. `long.elapsed` is `0.0`, `resets_at` / `hours_left` are `None`.
 - `last_updated` = the latest `last_success` among the shown accounts. The time of the next poll is the scheduler's; pass both to `fmt::updated_line`.
 
 `derive_trust(manual, Option<&AccountState>, live_secs, now) -> Trust`, with `live_secs = config::live_window_secs(poll) = max(3 × poll, 30 min)`:
@@ -169,11 +173,11 @@ Strings (all Korean, produced by `fmt`):
 |---|---|
 | `caption` | Manual `수동`; no data: the reason of the last error (`로그인 필요`, `토큰 만료`, `조회 제한`, `연결 실패`, `형식 오류`, `지원 안 됨`, `오류`) or `미확인` when nothing was tried; locked: countdown `45분` or `잠김`; Stale: `9시간 전` (`시각 불명`); Live: time to long reset `1일 3시간`, `미시작`, or `—` |
 | `caption_compact` | the same caption for the 44 px rail cell, where the long form does not fit: `1일18h`, `3h20분`, `45분`, `5h전`, `불명`, `로그인`, `만료`, `제한`, `끊김`, `형식`, `미지원`, `오류`; `수동`, `미확인`, `미시작`, `잠김`, `—` unchanged |
-| `status` | `수동 입력` / same as caption when there is no data / age when stale / `남는 중`, `페이스 맞음`, `과속 +12%p`, `완소`, `미시작` / `—` |
+| `status` | `자동 조회 꺼짐` / same as caption when there is no data / age when stale / `남는 중`, `페이스 맞음`, `과속 +12%p`, `완소`, `미시작` / `—` |
 | `age` | `6분 전` for any account with a reading (hover card) |
 | `error_note` | reason of the last failed attempt, also next to a live or stale value |
 | `forecast` | `이 속도면 리셋 때 54%가 버려져요` / `이 속도면 토 15시쯤 소진돼요` / `이 속도면 리셋 전에 다 써요` / `한도를 다 썼어요` / `리셋된 것으로 추정돼요` / not started: `아직 쓰지 않았어요 · …`; `None` without pace or data |
-| `queue_note` | ranked only: `54% 버려질 예정`, plus ` · 급하진 않음` when more than 72 h remain; `미시작 · 급하진 않음` |
+| `queue_note` | ranked only: `54% 버려질 예정`, plus ` · 급하진 않음` when more than 72 h remain; `미사용 · 리셋 시각 미확인` |
 | `excluded_reason` | no data: same as caption; locked: `45분 뒤 풀림` / `잠김`; no long window: `한도 정보 없음`; long window without a number: `사용량 정보 없음`; usage but no reset time or length: `리셋 정보 없음`; stale with no waste: `9시간 전 값`; live with no waste: `순항` / `과속` / `완소` |
 
 `Board` helpers: `.next_account()`, `.account(id)`, `.ranked()` (rank 1 first), `.excluded()`, `.excluded_line()` -> `제외: Codex 42분 뒤 풀림 · Claude A 순항`.
@@ -184,7 +188,7 @@ Strings (all Korean, produced by `fmt`):
 struct Config { general: General { poll_minutes /*10*/ }, rail: Rail { dock, ghost, autostart, position: Option<Position{x,y}> },
                 accounts: Vec<AccountConfig> }
 enum Dock { Top /*default*/, Bottom, Left, Right, Free }             // .as_str() .parse()
-struct AccountConfig { id, provider, label, initial, source: SourcePref /*official*/, enabled /*true*/, manual /*false*/,
+struct AccountConfig { id, provider, label, initial, source: SourcePref /*official*/, enabled /*true*/, manual /*false*/, active_refresh: Option<bool>,
                        config_dir: Option<String>, poll_minutes: Option<u32>, exe: Option<String>,
                        primary_scope: Option<String> }
 struct UiState { dock: Option<Dock>, position: Option<Position>, ghost: Option<bool>, autostart: Option<bool> }
@@ -192,7 +196,7 @@ enum ConfigError { NotFound, Io(io::Error), Parse(String), Invalid(Vec<String>) 
 ```
 
 - **Strict**: `Config::load(path)`, `Config::from_toml(text)` (parse + validate, BOM tolerated, unknown keys ignored). Any problem is an error. For `burndeck doctor` and tests.
-- **Lenient**: `Config::load_lenient(path)`, `Config::from_toml_lenient(text) -> Result<(Config, Vec<String>), ConfigError>`. Only broken TOML syntax (or I/O) is an error; otherwise the result is a valid config plus one Korean warning per repair: an unreadable key in `[general]` / `[rail]` falls back to its default; an account with a missing / malformed / unknown `id` or `provider`, or a duplicate `id`, is skipped; an unreadable optional account key falls back to its default (unknown `source` -> `official`); empty `initial` comes from the label, a long one is cut; out-of-range `poll_minutes` and blank paths are dropped. **The rail uses this**, so one typo cannot blank it.
+- **Lenient**: `Config::load_lenient(path)`, `Config::from_toml_lenient(text) -> Result<(Config, Vec<String>), ConfigError>`. Only broken TOML syntax (or I/O) is an error; otherwise the result is a valid config plus one Korean warning per repair: an unreadable key in `[general]` / `[rail]` falls back to its default; an account with a missing / malformed / unknown `id` or `provider`, or a duplicate `id`, is skipped; an unreadable optional account key falls back to its default (unknown `source` -> `official`); empty `initial` comes from the label, a long one is cut; out-of-range `poll_minutes` and blank paths are dropped. Malformed path, polling permission or active refresh fields disable polling for the repaired account. The rail uses this at startup. Strict hot reload preserves the previous configuration on errors. The CLI uses strict loading.
 - `.to_toml()`, `.to_toml_with_help()` (`CONFIG_HELP` comment block + TOML), `.validate()`.
 - `.save(path)` (validates, atomic) **replaces the whole file**: comments and unknown keys are lost. It is only for creating the first config. **The app never rewrites `config.toml`**; what it changes at run time goes into `UiState`.
 - `UiState::load(path) -> UiState` (never fails: missing / damaged file = empty, an unreadable field = `None`), `.save(path)` (atomic JSON), `Rail::overlaid(&UiState) -> Rail` (stored values win over the config).
@@ -200,16 +204,20 @@ enum ConfigError { NotFound, Io(io::Error), Parse(String), Invalid(Vec<String>) 
 - `primary_scope`: which pool the ring, the pace and the history follow when the provider reports several (Antigravity `"gemini"` / `"3p"`). Unset: the default selection rule.
 - `.account(id)`, `.enabled_accounts()`, `.poll_minutes_for(&account)` = account override, else `general.poll_minutes` raised to the provider floor (Gemini 30).
 - `AccountConfig::new(id, provider, label, initial)`, `.display_label()` (provider name when the label is blank), `.is_polled()` (`enabled && !manual`).
-- `Config::default_for_detected(&[Detected])`: `Detected::new(provider).with_id(..).with_label(..).with_initial(..).with_config_dir(..).manual()`; `Provider` converts with `.into()`. Generated ids `claude-a`, `claude-b`, ...; a single login per provider gets the bare provider name.
+- `Config::default_for_detected(&[Detected])`: `Detected::new(provider).with_id(..).with_label(..).with_initial(..).with_config_dir(..).manual()`; `Provider` converts with `.into()`. Claude aliases come from profile names (`.claude` → `claude`, `.claude-b` → `claude-b`, `.claude-work` → `claude-work`). Other folder names outside the supported grammar receive a hashed suffix. Explicit aliases take precedence.
 - `live_window_secs(poll_minutes)`, `jittered_poll_secs(poll_minutes, unit_0_to_1)` (±20%, caller supplies the random number).
 - `expand_path(raw, &|k| std::env::var(k).ok())`: leading `~` -> `USERPROFILE` (or `HOME`), `%NAME%` -> environment. Apply to `config_dir` and `exe` before use.
 - `EXAMPLE_CONFIG`: a commented sample that the tests parse.
 
 ## store
 
+The rail checks `AccountState.fingerprint` on startup and reload. The collector hashes the provider and resolved local profile and executable paths. Login IDs and emails are never inputs. A missing or mismatched fingerprint starts a new state and series. A different login inside the same folder with the same executable cannot be detected by this key.
+
+- `History::bind(id, fingerprint)` drops an incompatible series. `record_recent(id, reading, scope, now)` applies the eight-day retention and future tolerance at admission. `append_bound_sample(path, id, sample, fingerprint)` writes the fingerprint on the same JSONL line. The original unbound methods remain available for standalone series and fixtures.
+
 - `atomic_write(path, bytes)`: temp file in the same directory, then rename; creates parent directories; no fsync.
 - `write_json_atomic(path, &T)`, `read_json::<T>(path) -> Result<Option<T>, StoreError>` (`None` = file missing; BOM ignored; empty or damaged = `Format`).
-- `save_state`; `load_state_or_new(path, id) -> AccountState` (**never fails**: missing, damaged, unreadable or foreign-id file = a new state; use this in the rail); `load_state` (strict, for diagnostics); `save_reading` / `load_reading` (the Claude statusline snapshot); `state_file_name(id)` -> `<id>.json`.
+- `save_state`; `load_state_or_new(path, id) -> AccountState` (**never fails**: missing, damaged, unreadable or foreign-id file = a new state; the caller must check the fingerprint); `load_state` (strict, for diagnostics); `save_reading` / `load_reading` (raw readings, use `claude::bound_snapshot` for configured accounts); `state_file_name(id)` -> `<id>.json`.
 - `Sample { t, used /*json "u"*/, resets_at /*json "r"*/ }`, `Sample::from_reading(&Reading, primary_scope)` (primary long window).
 - `History`: `load(path)`, `record(id, sample) -> bool`, `record_reading(id, &Reading, primary_scope) -> Option<Sample>`, `prior(id, resets_at, window_minutes, as_of) -> Option<Prior>`, `prune(now)`, `retain_accounts(|id| ..)`, `save(path)` (atomic rewrite), `samples(id)`, `len()`, `from_jsonl` / `to_jsonl`.
   - `load`: missing file = empty; read as bytes, each line on its own: torn lines, invalid UTF-8, BOM, NUL padding and repeated instants are skipped or cleaned.
@@ -238,7 +246,7 @@ enum ConfigError { NotFound, Io(io::Error), Parse(String), Invalid(Vec<String>) 
 | `forecast_exhaust(t, clock)` / `exhaust_stamp` | `이 속도면 토 15시쯤 소진돼요` / `토 15시쯤 소진` |
 | `forecast_full()` / `forecast_done()` / `forecast_estimated()` / `forecast_not_started()` | fixed sentences |
 | `waste_planned(w)` | `55% 버려질 예정` |
-| `not_started_note()` | `미시작 · 급하진 않음` |
+| `not_started_note()` | `미사용 · 리셋 시각 미확인` |
 | `next_sub(u, secs_left)` / `next_sub_not_started(u)` | `62% 남음 · 1일 3시간` / `100% 남음 · 미시작` |
 | `unlock_in(secs)` | `45분 뒤 풀림` |
 | `stale_value(age_secs)` | `9시간 전 값` |
@@ -271,5 +279,5 @@ Constants: `DASH`, `SEP`, `MANUAL`, `MANUAL_ENTRY`, `SIGN_IN_NEEDED`, `UNKNOWN`,
 - `estimated` windows carry the `추정` marker (`fmt::ESTIMATED`); `not_started` windows the `미시작` one (`fmt::NOT_STARTED`).
 - Hover card header: `age` + `method`; show `error_note` when present.
 - Panel footer: `fmt::updated_line(board.last_updated, next_poll_time, &clock)`.
-- Rail position, dock, ghost mode and autostart toggles are saved with `UiState::save`; read them back through `config.rail.overlaid(&ui_state)`.
+- Rail position, dock and ghost mode use `UiState::save` and `config.rail.overlaid(&ui_state)`. The worker applies `rail.autostart` on config changes and the menu reads the registry directly.
 - Rebuild the board on new data and on the minute tick (captions count down); it is cheap and allocation-light.

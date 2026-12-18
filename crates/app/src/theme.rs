@@ -10,7 +10,7 @@ use burndeck_core::Provider;
 pub const SURFACE_ALPHA_IDLE: f32 = 0.88;
 /// Surface opacity while hovered or expanded.
 pub const SURFACE_ALPHA_ACTIVE: f32 = 0.97;
-/// Alpha of a provider chip's background (the chip colour itself is the text).
+/// Alpha of a provider chip's background (initials have separate ink).
 pub const CHIP_ALPHA: f32 = 0.22;
 
 /// Straight (non-premultiplied) sRGB colour, components `0.0..=1.0`.
@@ -131,11 +131,11 @@ impl Palette {
             border_strong: Color::rgba(255, 255, 255, 0.16),
             hover: Color::rgba(255, 255, 255, 0.07),
             fg: Color::hex(0xF2F2F3),
-            muted: Color::hex(0x9A9AA2),
+            muted: Color::hex(0xBCBCC5),
             track: Color::rgba(255, 255, 255, 0.14),
             amber: Color::hex(0xFFB224),
             on_amber: Color::hex(0x3A2400),
-            violet: Color::hex(0xB197FC),
+            violet: Color::hex(0xC7B6FF),
             green: Color::hex(0x46D39A),
             on_green: Color::hex(0x06301F),
             red: Color::hex(0xFF5D5D),
@@ -155,12 +155,12 @@ impl Palette {
             border_strong: Color::rgba(0, 0, 0, 0.16),
             hover: Color::rgba(0, 0, 0, 0.05),
             fg: Color::hex(0x1B1B1F),
-            muted: Color::hex(0x6B6B76),
+            muted: Color::hex(0x50505A),
             track: Color::rgba(0, 0, 0, 0.12),
-            amber: Color::hex(0xB86E00),
+            amber: Color::hex(0x874A00),
             on_amber: Color::hex(0xFFFFFF),
-            violet: Color::hex(0x6D4AE0),
-            green: Color::hex(0x0E9F6E),
+            violet: Color::hex(0x5935C0),
+            green: Color::hex(0x006647),
             on_green: Color::hex(0xFFFFFF),
             red: Color::hex(0xD92D20),
             shadow_alpha: 0.12,
@@ -189,13 +189,26 @@ impl Palette {
         self.surface_rgb
     }
 
-    /// Chip text / initial colour of a provider.
+    /// Hue used to tint a provider chip.
     pub fn provider(&self, provider: Provider) -> Color {
         match provider {
             Provider::Claude => self.claude,
             Provider::Codex => self.codex,
             Provider::Gemini => self.gemini,
             Provider::Grok => self.grok,
+        }
+    }
+
+    /// Small initials need more contrast than the chip's tint provides.
+    pub fn initial(&self, provider: Provider) -> Color {
+        match (self.kind, provider) {
+            (ThemeKind::Dark, Provider::Claude) => Color::hex(0xFFE0CB),
+            (ThemeKind::Dark, Provider::Codex) => Color::hex(0xBBFFF1),
+            (ThemeKind::Dark, Provider::Gemini) => Color::hex(0xD8EFFF),
+            (ThemeKind::Light, Provider::Claude) => Color::hex(0x602000),
+            (ThemeKind::Light, Provider::Codex) => Color::hex(0x00382D),
+            (ThemeKind::Light, Provider::Gemini) => Color::hex(0x092F68),
+            (_, Provider::Grok) => self.fg,
         }
     }
 
@@ -223,15 +236,62 @@ mod tests {
     }
 
     #[test]
+    fn small_text_contrasts_on_both_wallpapers() {
+        fn blend(f: Color, b: Color) -> Color {
+            let mix = |x: f32, y: f32| f.a * x + (1.0 - f.a) * y;
+            Color {
+                r: mix(f.r, b.r),
+                g: mix(f.g, b.g),
+                b: mix(f.b, b.b),
+                a: 1.0,
+            }
+        }
+        fn luminance(c: Color) -> f32 {
+            let linear = |x: f32| {
+                if x <= 0.04045 {
+                    x / 12.92
+                } else {
+                    ((x + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+        }
+        let check = |ink, bg| {
+            let (a, b) = (luminance(ink), luminance(bg));
+            let ratio = (a.max(b) + 0.05) / (a.min(b) + 0.05);
+            assert!(ratio >= 4.5, "{ink:?} on {bg:?}: {ratio}");
+        };
+        for p in [Palette::dark(), Palette::light()] {
+            for back in [Color::hex(0), Color::hex(0xffffff)] {
+                for alpha in [SURFACE_ALPHA_IDLE, SURFACE_ALPHA_ACTIVE] {
+                    let bg = blend(p.surface(alpha), back);
+                    for color in [p.fg, p.muted, p.amber, p.violet, p.green] {
+                        check(color, bg);
+                    }
+                    for provider in [
+                        Provider::Claude,
+                        Provider::Codex,
+                        Provider::Grok,
+                        Provider::Gemini,
+                    ] {
+                        check(p.initial(provider), blend(p.chip(provider), bg));
+                    }
+                }
+            }
+            check(p.on_amber, p.amber);
+        }
+    }
+
+    #[test]
     fn palettes_follow_the_spec() {
         let d = Palette::dark();
         let l = Palette::light();
         assert_eq!(d.fg, Color::hex(0xF2F2F3));
         assert_eq!(l.fg, Color::hex(0x1B1B1F));
         assert_eq!(d.amber, Color::hex(0xFFB224));
-        assert_eq!(l.amber, Color::hex(0xB86E00));
-        assert_eq!(d.violet, Color::hex(0xB197FC));
-        assert_eq!(l.violet, Color::hex(0x6D4AE0));
+        assert_eq!(l.amber, Color::hex(0x874A00));
+        assert_eq!(d.violet, Color::hex(0xC7B6FF));
+        assert_eq!(l.violet, Color::hex(0x5935C0));
         assert_eq!(d.provider(Provider::Claude), Color::hex(0xD98B66));
         assert_eq!(l.provider(Provider::Grok), Color::hex(0x4A4D55));
         assert_eq!(d.chip(Provider::Gemini).a, CHIP_ALPHA);

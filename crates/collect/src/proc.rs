@@ -21,7 +21,7 @@ use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::{ChildExt, CommandExt};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
+use std::process::{Child, ChildStderr, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
@@ -101,7 +101,31 @@ pub struct Cmd {
     stdout_cap: usize,
     stdin: Vec<u8>,
     group: Option<Children>,
-    shell_command: Option<String>,
+    statusline: bool,
+}
+
+fn git_bash() -> Option<PathBuf> {
+    let env_path = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    let mut candidates = Vec::new();
+    candidates.extend(env_path("CLAUDE_CODE_GIT_BASH_PATH"));
+    for root in ["ProgramFiles", "ProgramFiles(x86)"]
+        .into_iter()
+        .filter_map(env_path)
+    {
+        candidates.push(root.join(r"Git\bin\bash.exe"));
+    }
+    if let Some(local) = env_path("LOCALAPPDATA") {
+        candidates.push(local.join(r"Programs\Git\bin\bash.exe"));
+    }
+    for dir in std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default()) {
+        if dir.is_absolute() && dir.join("git.exe").is_file() {
+            candidates.push(dir.join("bash.exe"));
+            candidates.push(dir.join(r"..\bin\bash.exe"));
+        }
+    }
+    candidates
+        .into_iter()
+        .find(|p| p.is_absolute() && p.is_file())
 }
 
 impl Cmd {
@@ -117,7 +141,7 @@ impl Cmd {
             stdout_cap: DEFAULT_STDOUT_CAP,
             stdin: Vec::new(),
             group: None,
-            shell_command: None,
+            statusline: false,
         }
     }
 
@@ -126,12 +150,25 @@ impl Cmd {
         self
     }
 
-    /// Only for an explicitly supplied statusline command. cmd /s removes
-    /// the outer pair of quotes, leaving internal quotes and pipes intact.
+    /// Match Claude Code's Windows shell. Pass the entire original text as
+    /// one argument, including all whitespace, quotes and pipeline stages.
     pub fn statusline_chain(command: &str) -> Option<Self> {
-        let system = PathBuf::from(std::env::var_os("SystemRoot")?).join("System32");
-        let mut cmd = Self::new(system.join("cmd.exe")).args(["/d", "/s", "/c"]);
-        cmd.shell_command = Some(format!("\"{command}\""));
+        Self::chain_in(command, git_bash())
+    }
+
+    fn chain_in(command: &str, bash: Option<PathBuf>) -> Option<Self> {
+        let mut cmd = if let Some(bash) = bash {
+            Self::new(bash).args(["-c", command])
+        } else {
+            let system = PathBuf::from(std::env::var_os("SystemRoot")?);
+            Self::new(system.join(r"System32\WindowsPowerShell\v1.0\powershell.exe")).args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                command,
+            ])
+        };
+        cmd.statusline = true;
         Some(cmd)
     }
 
@@ -201,9 +238,6 @@ impl Cmd {
     fn to_command(&self) -> Command {
         let mut command = Command::new(&self.exe);
         command.args(&self.args);
-        if let Some(raw) = &self.shell_command {
-            command.raw_arg(raw);
-        }
         for key in &self.env_remove {
             command.env_remove(key);
         }
@@ -349,7 +383,7 @@ fn run_inner(cmd: &Cmd, before_kill: &mut dyn FnMut(&Job)) -> Result<Output, Pro
     // For a statusline chain even process startup and pipe draining count
     // against the helper's short time budget.
     let budget = |limit| {
-        if cmd.shell_command.is_some() {
+        if cmd.statusline {
             cmd.timeout.saturating_sub(started.elapsed()).min(limit)
         } else {
             limit
@@ -359,7 +393,7 @@ fn run_inner(cmd: &Cmd, before_kill: &mut dyn FnMut(&Job)) -> Result<Output, Pro
     if timed_out {
         before_kill(&job);
         job.terminate();
-        wait_exit(&child, KILL_WAIT);
+        wait_exit(&child, budget(KILL_WAIT));
     }
 
     let mut stdout = Vec::new();
@@ -436,7 +470,8 @@ pub struct Shutdown {
 pub struct Session {
     child: Child,
     job: Arc<Job>,
-    stdin: Option<ChildStdin>,
+    stdin: Option<SyncSender<Vec<u8>>>,
+    written: Receiver<io::Result<()>>,
     lines: Receiver<Vec<u8>>,
     stderr: Arc<Mutex<Vec<u8>>>,
     hard_deadline: Instant,
@@ -449,9 +484,22 @@ impl Session {
     pub fn spawn(cmd: &Cmd) -> Result<Session, ProcError> {
         let started = Instant::now();
         let (mut child, job) = spawn_in_job(cmd)?;
-        let stdin = child.stdin.take();
+        let (ack, written) = mpsc::sync_channel(1);
+        let stdin = child.stdin.take().map(|mut pipe| {
+            let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
+            std::thread::spawn(move || {
+                for bytes in rx {
+                    let result = pipe.write_all(&bytes).and_then(|()| pipe.flush());
+                    if ack.send(result).is_err() {
+                        break;
+                    }
+                }
+            });
+            tx
+        });
 
-        let (tx, lines) = mpsc::sync_channel::<Vec<u8>>(256);
+        // One queued line plus the reader's in-progress line: at most 8 MiB.
+        let (tx, lines) = line_queue();
         if let Some(stdout) = child.stdout.take() {
             std::thread::spawn(move || pump_lines(stdout, tx, MAX_LINE));
         }
@@ -464,6 +512,7 @@ impl Session {
             child,
             job,
             stdin,
+            written,
             lines,
             stderr,
             hard_deadline: started + cmd.timeout,
@@ -474,14 +523,24 @@ impl Session {
 
     /// Write one line. `line` must not contain a line break.
     pub fn send_line(&mut self, line: &str) -> Result<(), SessionError> {
-        let stdin = self.stdin.as_mut().ok_or(SessionError::Closed)?;
+        if Instant::now() >= self.hard_deadline {
+            self.job.terminate();
+            return Err(SessionError::Timeout);
+        }
+        let stdin = self.stdin.as_ref().ok_or(SessionError::Closed)?;
         let mut bytes = Vec::with_capacity(line.len() + 1);
         bytes.extend(line.bytes().filter(|b| *b != b'\n' && *b != b'\r'));
         bytes.push(b'\n');
-        stdin
-            .write_all(&bytes)
-            .and_then(|()| stdin.flush())
-            .map_err(|_| SessionError::Closed)
+        stdin.try_send(bytes).map_err(|_| SessionError::Closed)?;
+        let left = self.hard_deadline.saturating_duration_since(Instant::now());
+        match self.written.recv_timeout(left) {
+            Ok(Ok(())) if Instant::now() < self.hard_deadline => Ok(()),
+            Ok(Err(_)) | Err(RecvTimeoutError::Disconnected) => Err(SessionError::Closed),
+            _ => {
+                self.job.terminate();
+                Err(SessionError::Timeout)
+            }
+        }
     }
 
     /// Write one JSON document as a line.
@@ -493,7 +552,20 @@ impl Session {
     pub fn read_line(&mut self, deadline: Instant) -> Result<String, SessionError> {
         let deadline = deadline.min(self.hard_deadline);
         let left = deadline.saturating_duration_since(Instant::now());
-        match self.lines.recv_timeout(left) {
+        if left.is_zero() {
+            if Instant::now() >= self.hard_deadline {
+                self.job.terminate();
+            }
+            return Err(SessionError::Timeout);
+        }
+        let result = self.lines.recv_timeout(left);
+        if Instant::now() >= deadline {
+            if Instant::now() >= self.hard_deadline {
+                self.job.terminate();
+            }
+            return Err(SessionError::Timeout);
+        }
+        match result {
             Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
             Err(RecvTimeoutError::Timeout) => Err(SessionError::Timeout),
             Err(RecvTimeoutError::Disconnected) => Err(SessionError::Closed),
@@ -560,7 +632,10 @@ impl Session {
         }
         self.finished = true;
         self.stdin = None;
-        let graceful = wait_exit(&self.child, grace);
+        let graceful = wait_exit(
+            &self.child,
+            grace.min(self.hard_deadline.saturating_duration_since(Instant::now())),
+        );
         self.job.terminate();
         if !graceful {
             wait_exit(&self.child, KILL_WAIT);
@@ -769,6 +844,10 @@ fn pump_tail(mut pipe: ChildStderr, sink: Arc<Mutex<Vec<u8>>>, cap: usize) {
     }
 }
 
+fn line_queue() -> (SyncSender<Vec<u8>>, Receiver<Vec<u8>>) {
+    mpsc::sync_channel(1)
+}
+
 fn pump_lines(stdout: ChildStdout, tx: SyncSender<Vec<u8>>, max_line: usize) {
     split_lines(
         BufReader::with_capacity(64 * 1024, stdout),
@@ -855,6 +934,50 @@ mod tests {
                 Err(_) => false,
             }
         }
+    }
+
+    #[test]
+    fn statusline_shell_receives_one_unmodified_command() {
+        let old = r#"  echo "OLD-$((1+2))" | Write-Output  "#;
+        let ps = Cmd::chain_in(old, None).unwrap();
+        assert_eq!(ps.args.last().unwrap(), old);
+        let output = run(&ps.stdin(b"{}".to_vec())).unwrap();
+        assert!(output.success(), "{:?}", output.stderr_text());
+        assert_eq!(output.stdout_text(), "OLD-3");
+        let bash = Cmd::chain_in(old, Some(PathBuf::from("bash.exe"))).unwrap();
+        assert_eq!(bash.args, [OsString::from("-c"), OsString::from(old)]);
+    }
+
+    #[test]
+    fn stdout_queue_backpressures_before_exceeding_eight_mib() {
+        let (tx, rx) = line_queue();
+        tx.try_send(vec![0; MAX_LINE]).unwrap();
+        assert!(matches!(
+            tx.try_send(vec![1; MAX_LINE]),
+            Err(mpsc::TrySendError::Full(_))
+        ));
+        assert!(rx.recv().unwrap().len() + MAX_LINE <= 8 * 1024 * 1024);
+    }
+
+    #[test]
+    fn session_deadline_bounds_blocked_write_and_buffered_reads() {
+        let cmd = cmd_exe()
+            .arg(format!("echo ready& {}", ping_60s()))
+            .timeout(Duration::from_millis(200));
+        let mut s = Session::spawn(&cmd).unwrap();
+        assert_eq!(
+            s.send_line(&"x".repeat(256 * 1024)),
+            Err(SessionError::Timeout)
+        );
+        assert!(s.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            s.read_line(Instant::now() + Duration::from_secs(1)),
+            Err(SessionError::Timeout)
+        );
+        let mut s = Session::spawn(&cmd_exe().arg("echo queued& echo two")).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(s.read_line(Instant::now()), Err(SessionError::Timeout));
+        assert_eq!(s.read_line(s.hard_deadline()).unwrap(), "queued");
     }
 
     #[test]

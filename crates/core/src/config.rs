@@ -50,12 +50,12 @@ autostart = false
 #   initial     링 가운데 글자 (1~2자)
 #   source      "official"(기본) | "unofficial" | "official-then-unofficial"
 #   enabled     false면 레일에서 빼고 조회하지 않음 (기본 true)
-#   manual      true면 조회하지 않고 "수동"으로 표시 (기본 false)
-#   config_dir  Claude 전용. 그 계정으로 로그인해 둔 설정 폴더
+#   manual      true면 자동 조회 꺼짐 (기본 false)
+#   config_dir  Claude, Codex, Grok 계정의 설정 폴더 (Gemini는 미지원)
 #   poll_minutes 이 계정만 다른 간격으로 조회
 #   exe         CLI 실행 파일 경로를 직접 지정
 #   primary_scope  한도가 여러 묶음으로 나올 때 링에 보일 묶음 이름
-#               (예: Antigravity의 "gemini" | "3p"). 없으면 가장 많이 쓴 묶음
+#               (예: Antigravity의 "gemini" | "3p"). 수치가 있는 묶음 중 지정한 묶음, 전체 묶음, 사용률이 높은 묶음 순으로 선택
 #   active_refresh  true면 공식 CLI에 최신 값을 직접 물어본다 (Claude: claude -p "/usage").
 #               이때 CLI가 자기 로그인을 스스로 갱신할 수 있다.
 #               기본: Claude는 true(쉬는 계정도 최신 값), 나머지는 false
@@ -128,7 +128,7 @@ pub const CONFIG_HELP: &str = r#"# burndeck 설정 (이 PC 전용). 저장하면
 # [rail]
 #   dock           "top"(기본) | "bottom" | "left" | "right" | "free"
 #   ghost          true면 유령 모드(마우스 통과)로 시작
-#   autostart      true면 Windows 시작 시 실행
+#   autostart      값을 바꾸면 Windows 시작 시 실행 설정에 반영 (true로 켜기)
 #   position       처음 놓일 위치, 예: { x = 696, y = 8 }
 #   드래그해서 옮긴 위치와 메뉴에서 바꾼 값은 별도 상태 파일에 기억되고 우선합니다.
 #
@@ -139,12 +139,12 @@ pub const CONFIG_HELP: &str = r#"# burndeck 설정 (이 PC 전용). 저장하면
 #   initial        링 가운데 글자 (1~2자)
 #   source         "official"(기본) | "unofficial" | "official-then-unofficial"
 #   enabled        false면 레일에서 빼고 조회하지 않음 (기본 true)
-#   manual         true면 조회하지 않고 "수동"으로 표시 (기본 false)
-#   config_dir     Claude 전용. 그 계정으로 로그인해 둔 설정 폴더
+#   manual         true면 자동 조회 꺼짐 (기본 false)
+#   config_dir     Claude, Codex, Grok 계정의 설정 폴더 (Gemini는 미지원)
 #   poll_minutes   이 계정만 다른 간격으로 조회
 #   exe            CLI 실행 파일 경로를 직접 지정
 #   primary_scope  한도가 여러 묶음으로 나올 때 링에 보일 묶음 이름
-#                  (예: Antigravity의 "gemini" | "3p"). 없으면 가장 많이 쓴 묶음
+#                  (예: Antigravity의 "gemini" | "3p"). 수치가 있는 묶음 중 지정한 묶음, 전체 묶음, 사용률이 높은 묶음 순으로 선택
 #   active_refresh true면 공식 CLI에 최신 값을 직접 물어본다 (Claude: claude -p "/usage").
 #                  이때 CLI가 자기 로그인을 스스로 갱신할 수 있다.
 #                  기본: Claude는 true(쉬는 계정도 최신 값), 나머지는 false
@@ -402,7 +402,7 @@ pub struct AccountConfig {
     /// `true` shows the account as "수동" and never fetches it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub manual: bool,
-    /// Claude only: the `CLAUDE_CONFIG_DIR` this account is logged in under.
+    /// Per-profile folder for Claude, Codex or Grok.
     /// May start with `~` and contain `%VAR%` (see [`expand_path`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_dir: Option<String>,
@@ -662,6 +662,9 @@ impl Config {
             ] {
                 if value.as_deref().is_some_and(|v| v.trim().is_empty()) {
                     warnings.push(format!("{place}: {key}가 빈 문자열이라 무시합니다"));
+                    if key != "primary_scope" {
+                        account.manual = true;
+                    }
                     *value = None;
                 }
             }
@@ -782,12 +785,8 @@ impl Config {
 
     /// Build a first config from the logins found on this machine.
     ///
-    /// Accounts appear in the order given. Ids are the provider name, with
-    /// `-a`, `-b`, ... appended when the provider occurs more than once
-    /// (`claude-a`, `claude-b`). Labels and initials follow the same scheme
-    /// (`Claude A` / `A`; a single Codex is `Codex` / `Cx`) unless the entry
-    /// overrides them. An id that is already taken gets `x` appended until it
-    /// is unique. Every account uses the official source.
+    /// Claude aliases follow profile folders, independent of discovery order.
+    /// Other providers use letter suffixes for multiple accounts.
     pub fn default_for_detected(detected: &[Detected]) -> Config {
         let mut accounts: Vec<AccountConfig> = Vec::with_capacity(detected.len());
         for (i, d) in detected.iter().enumerate() {
@@ -797,30 +796,44 @@ impl Config {
                 .filter(|o| o.provider == d.provider)
                 .count();
             let name = d.provider.display_name();
-            let (id, label, initial) = if total == 1 {
-                (
-                    d.provider.as_str().to_string(),
-                    name.to_string(),
-                    single_initial(d.provider).to_string(),
-                )
+            let id = if d.provider == Provider::Claude {
+                claude_alias(d.config_dir.as_deref())
+            } else if total == 1 {
+                d.provider.as_str().to_string()
             } else {
-                let suffix = letter_suffix(nth);
-                let upper = suffix.to_uppercase();
-                let initial = if d.provider == Provider::Claude && upper.chars().count() <= 2 {
-                    upper.clone()
-                } else {
-                    let first = name.chars().next().unwrap_or('?');
-                    format!("{first}{}", (nth + 1) % 10)
-                };
+                format!("{}-{}", d.provider.as_str(), letter_suffix(nth))
+            };
+            let (label, initial) = if total == 1 {
+                (name.to_string(), single_initial(d.provider).to_string())
+            } else if d.provider == Provider::Claude {
+                let suffix = id
+                    .get(7..)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("a")
+                    .to_ascii_uppercase();
+                (format!("{name} {suffix}"), suffix.chars().take(2).collect())
+            } else {
+                let first = name.chars().next().unwrap_or('?');
                 (
-                    format!("{}-{suffix}", d.provider.as_str()),
-                    format!("{name} {upper}"),
-                    initial,
+                    format!("{name} {}", letter_suffix(nth).to_ascii_uppercase()),
+                    format!("{first}{}", (nth + 1) % 10),
                 )
             };
-            let mut id = d.id.clone().unwrap_or(id);
+            let base = d.id.clone().unwrap_or(id);
+            let mut id = base.clone();
+            let mut n = 0;
             while accounts.iter().any(|a| a.id == id) {
-                id.push('x');
+                let suffix = if n == 0 {
+                    "x".to_owned()
+                } else {
+                    format!("x{n}")
+                };
+                id = base
+                    .chars()
+                    .take(MAX_ID_LEN - suffix.len())
+                    .collect::<String>()
+                    + &suffix;
+                n += 1;
             }
             let mut account = AccountConfig::new(
                 id,
@@ -838,6 +851,32 @@ impl Config {
             accounts,
         }
     }
+}
+
+fn claude_alias(config_dir: Option<&str>) -> String {
+    let raw = config_dir.unwrap_or(".claude");
+    let folder = raw
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .trim_start_matches('.')
+        .to_ascii_lowercase();
+    if (folder == "claude" || folder.starts_with("claude-") || folder.starts_with("claude_"))
+        && id_problem(&folder).is_none()
+    {
+        folder
+    } else {
+        // Arbitrary directory names can contain personal information.
+        format!("claude-{:016x}", stable_hash(raw.as_bytes()))
+    }
+}
+
+/// Stable FNV-1a for local cache keys. Never hash credentials or login identifiers.
+pub fn stable_hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf29ce484222325, |hash, b| {
+        (hash ^ u64::from(*b)).wrapping_mul(0x100000001b3)
+    })
 }
 
 fn single_initial(provider: Provider) -> &'static str {
@@ -931,6 +970,7 @@ fn lenient_account(
         .filter(|k| !matches!(k.as_str(), "id" | "provider"))
         .cloned()
         .collect();
+    let mut unsafe_default = false;
     for key in optional {
         // The key on its own, next to a known-good id and provider.
         let mut probe = toml::Table::new();
@@ -945,8 +985,15 @@ fn lenient_account(
                 "{place}: {}. {key}는 기본값을 씁니다",
                 toml_message(&e)
             ));
+            unsafe_default |= matches!(
+                key.as_str(),
+                "config_dir" | "exe" | "manual" | "enabled" | "active_refresh"
+            );
             table.remove(&key);
         }
+    }
+    if unsafe_default {
+        table.insert("manual".into(), toml::Value::Boolean(true));
     }
     match table.try_into::<AccountConfig>() {
         Ok(account) => Some(account),
@@ -1479,6 +1526,39 @@ mod tests {
     }
 
     #[test]
+    fn generated_help_covers_profile_paths_and_overall_precedence() {
+        assert!(CONFIG_HELP.contains("Claude, Codex, Grok"));
+        assert!(CONFIG_HELP.contains("지정한 묶음, 전체 묶음, 사용률이 높은 묶음"));
+        let (config, warnings) = Config::from_toml_lenient(
+            "[[accounts]]\nid='a'\nprovider='claude'\ninitial='A'\nconfig_dir=false",
+        )
+        .unwrap();
+        assert!(!warnings.is_empty());
+        assert!(config.accounts[0].manual);
+    }
+
+    #[test]
+    fn claude_aliases_follow_folders_even_with_earlier_siblings() {
+        let profile = |s: &str| Detected::new(Provider::Claude).with_config_dir(s);
+        let b = profile(r"~\.claude-b");
+        assert_eq!(
+            Config::default_for_detected(std::slice::from_ref(&b)).accounts[0].id,
+            "claude-b"
+        );
+        let c = Config::default_for_detected(&[
+            Provider::Claude.into(),
+            profile("~/.claude-aa"),
+            b,
+            profile("~/.claude-work"),
+        ]);
+        assert_eq!(
+            c.accounts.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
+            ["claude", "claude-aa", "claude-b", "claude-work"]
+        );
+        c.validate().unwrap();
+    }
+
+    #[test]
     fn default_for_detected_edge_cases() {
         assert_eq!(Config::default_for_detected(&[]), Config::default());
 
@@ -1502,7 +1582,12 @@ mod tests {
         assert_eq!(clash.accounts[1].id, "codexx");
 
         // Many logins of one provider still give unique, valid ids.
-        let many: Vec<Detected> = (0..30).map(|_| Provider::Claude.into()).collect();
+        let many: Vec<Detected> = (0..30)
+            .map(|i| {
+                Detected::new(Provider::Claude)
+                    .with_config_dir(format!("~/.claude-{}", letter_suffix(i)))
+            })
+            .collect();
         let c = Config::default_for_detected(&many);
         c.validate().unwrap();
         assert_eq!(c.accounts[25].id, "claude-z");

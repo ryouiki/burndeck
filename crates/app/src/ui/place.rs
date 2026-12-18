@@ -128,6 +128,46 @@ pub fn reseat(dock: Dock, x: i32, y: i32, body: (i32, i32), work: IRect, scale: 
     }
 }
 
+/// Snap the strip, then constrain the whole dragged body. The saved anchor
+/// is derived from the visible strip, including its offset in an upward or
+/// leftward expansion. Release uses the same orientation and coordinates.
+pub(super) fn drag_panel(
+    to: (i32, i32),
+    body: IRect,
+    strip: IRect,
+    work: IRect,
+    scale: f32,
+) -> (Snapped, (i32, i32)) {
+    let dx = strip.left - body.left;
+    let dy = strip.top - body.top;
+    let seat = snap(
+        to.0 + dx,
+        to.1 + dy,
+        (strip.width(), strip.height()),
+        work,
+        scale,
+    );
+    let (x, y) = keep_inside(
+        seat.x - dx,
+        seat.y - dy,
+        (body.width(), body.height()),
+        work,
+    );
+    let dock = if (x + dx, y + dy) == (seat.x, seat.y) {
+        seat.dock
+    } else {
+        Dock::Free
+    };
+    (
+        Snapped {
+            x: x + dx,
+            y: y + dy,
+            dock,
+        },
+        (x - body.left, y - body.top),
+    )
+}
+
 /// Where the expanded panel's body goes, given the collapsed rail's anchor.
 /// It grows away from the docked edge: downwards from the rail's top edge
 /// while it fits, otherwise upwards from the rail's bottom edge. Returns the
@@ -262,6 +302,19 @@ mod tests {
         assert_eq!(reseat(Dock::Left, 500, 400, BODY, WORK, 1.0).x, 8);
         assert_eq!(reseat(Dock::Right, 500, 400, BODY, WORK, 1.0).x, 1384);
         assert_eq!(reseat(Dock::Right, 500, 400, BODY, WORK, 1.0).y, 400);
+    }
+
+    #[test]
+    fn release_preserves_body_origin_in_both_directions() {
+        let body = IRect::from_size(24, 16, 608, 532);
+        for (top, goal) in [(16, 900), (492, 100)] {
+            let strip = IRect::from_size(24, top, 584, 56);
+            let (seat, origin) = drag_panel((400, goal), body, strip, WORK, 1.0);
+            let body_y = goal.min(WORK.bottom - body.height());
+            assert_eq!(origin, (376, body_y - 16));
+            assert_eq!(seat.y, body_y + top - body.top);
+            assert_eq!(origin.1, seat.y - strip.top);
+        }
     }
 
     #[test]

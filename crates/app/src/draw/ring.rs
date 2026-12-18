@@ -81,13 +81,24 @@ fn usage_spans(gauge: &Gauge) -> (Vec<Span>, Vec<Span>) {
 pub fn paint(canvas: &Canvas<'_>, ink: &Ink<'_>, account: &AccountView, cell: &CellLayout) {
     let u = cell.ring.w / RING_BOX;
     let c = cell.ring.center();
-    let gauge = model::long_gauge(account);
+    let gauge = model::ring_gauge(account, ink.s);
 
+    // Back the whole stroke with an opaque one-pixel surface-colour halo.
+    canvas.stroke_circle(c, RING_R * u, RING_W * u + 2.0, ink.p.halo());
     // Track.
     match gauge.texture {
         Texture::Dotted => {
-            let marks = model::dots(16, 0.36);
-            stroke_arcs(canvas, c, u, &marks, ink.p.muted.faded(0.6));
+            let marks = model::dots(16, 0.43);
+            stroke_arcs(canvas, c, u, &marks, ink.p.muted);
+        }
+        Texture::Dashed if !gauge.has_arc() => {
+            stroke_arcs(
+                canvas,
+                c,
+                u,
+                &model::dots(10, 0.68),
+                ink.p.muted.faded(0.65),
+            );
         }
         _ => canvas.stroke_circle(c, RING_R * u, RING_W * u, ink.p.track),
     }
@@ -110,17 +121,10 @@ pub fn paint(canvas: &Canvas<'_>, ink: &Ink<'_>, account: &AccountView, cell: &C
 
     // Surplus: segmented amber from the end of the usage to the tick.
     if let Some((from, to)) = gauge.amber {
-        let start = if gauge.has_arc() {
-            from + turn(2.0)
-        } else {
-            from
-        };
         let end = to - turn(TICK_W / 2.0 + 1.0);
-        let spans = if end - start >= turn(1.0) {
-            model::segments(start, end, turn(3.4), turn(2.0))
-        } else {
-            Vec::new()
-        };
+        let gap = if gauge.has_arc() { turn(2.0) } else { 0.0 };
+        let start = (from + gap).min(end - turn(2.6)).max(0.0);
+        let spans = model::segments(start, end, turn(3.4), turn(2.0));
         stroke_arcs(canvas, c, u, &spans, ink.p.amber);
     }
 
@@ -163,10 +167,32 @@ pub fn paint(canvas: &Canvas<'_>, ink: &Ink<'_>, account: &AccountView, cell: &C
         2.0 * CHIP_R * u,
         2.0 * CHIP_R * u,
     );
-    let style = ink.initial(&account.initial, ink.p.provider(account.provider));
+    let style = ink.initial(&account.initial, ink.p.initial(account.provider));
     canvas.text(&account.initial, chip, Align::Center, &style);
 
     parts::ring_badge(canvas, ink, cell.badge, model::badge(account));
+    if model::satellite(account).is_some() {
+        let point = Point::new(c.x + 22.0 * u, c.y + 10.0 * u);
+        canvas.fill_circle(point, 4.0 * u, ink.p.halo());
+        canvas.fill_circle(point, 3.0 * u, ink.p.violet);
+    }
+    if locked && account.trust == burndeck_core::Trust::Stale {
+        glyph::paint_weighted(
+            canvas,
+            Icon::Clock,
+            Rect::new(c.x - 21.5 * u, c.y - 21.5 * u, 9.0 * u, 9.0 * u),
+            ink.p.muted,
+            1.25,
+        );
+    }
+    if locked && model::has_estimate(account) {
+        canvas.text(
+            burndeck_core::fmt::ESTIMATED,
+            Rect::new(c.x - 21.5 * u, c.y + 20.0 * u, 20.0 * u, 13.0 * u),
+            Align::Left,
+            &crate::gfx::TextStyle::new(ink.px(9.0), 600, ink.p.muted),
+        );
+    }
 }
 
 /// Smallest factor a caption is set at before it is cut with an ellipsis.
@@ -187,10 +213,11 @@ fn glyph_metrics(ink: &Ink<'_>, kind: CaptionGlyph) -> (f32, f32) {
 /// caption, centred as a group. A caption that still does not fit is set
 /// smaller (down to 8.5 px) before it is cut.
 pub fn paint_caption(canvas: &Canvas<'_>, ink: &Ink<'_>, account: &AccountView, rect: Rect) {
-    let text = if account.caption_compact.is_empty() {
-        account.caption.as_str()
+    let text = model::rail_caption(account);
+    let rect = if model::shows_lock(account) && model::has_estimate(account) {
+        Rect::new(rect.x + ink.px(20.0), rect.y, rect.w - ink.px(20.0), rect.h)
     } else {
-        account.caption_compact.as_str()
+        rect
     };
     let glyph_kind = model::caption_glyph(account.caption_kind);
     let color = if glyph_kind == CaptionGlyph::Lock {
@@ -281,7 +308,8 @@ mod tests {
                     assert!(!account.caption_compact.is_empty(), "{}", account.id);
                     let kind = model::caption_glyph(account.caption_kind);
                     let (glyph_w, gap) = glyph_metrics(&ink, kind);
-                    let text_w = gfx.measure(&account.caption_compact, &ink.caption(palette.muted));
+                    let text_w =
+                        gfx.measure(model::rail_caption(account), &ink.caption(palette.muted));
                     let needed = glyph_w + gap + text_w * CAPTION_MIN_FIT;
                     let avail = cell.caption.w - ink.px(CAPTION_INSET);
                     assert!(

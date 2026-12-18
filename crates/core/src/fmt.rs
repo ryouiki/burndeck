@@ -17,7 +17,7 @@ pub const SEP: &str = " · ";
 /// Caption / exclusion reason of a manual account.
 pub const MANUAL: &str = "수동";
 /// Status column text of a manual account.
-pub const MANUAL_ENTRY: &str = "수동 입력";
+pub const MANUAL_ENTRY: &str = "자동 조회 꺼짐";
 pub const SIGN_IN_NEEDED: &str = "로그인 필요";
 pub const UNKNOWN: &str = "미확인";
 /// The usage query itself is being throttled.
@@ -273,9 +273,9 @@ pub fn next_sub_not_started(used: f64) -> String {
     format!("{}{SEP}{NOT_STARTED}", remaining(used))
 }
 
-/// Ranked-list note for a window that has not started: `"미시작 · 급하진 않음"`.
+/// Ranked-list note for a window that has not started: `"미사용 · 리셋 시각 미확인"`.
 pub fn not_started_note() -> String {
-    format!("{NOT_STARTED}{SEP}{NOT_URGENT}")
+    "미사용 · 리셋 시각 미확인".into()
 }
 
 /// Why the last fetch failed, in two or three words. Shown as the caption
@@ -529,7 +529,7 @@ mod tests {
         );
         assert_eq!(excluded_line(std::iter::empty::<(&str, &str)>()), None);
         assert_eq!(next_sub_not_started(0.0), "100% 남음 · 미시작");
-        assert_eq!(not_started_note(), "미시작 · 급하진 않음");
+        assert_eq!(not_started_note(), "미사용 · 리셋 시각 미확인");
         assert!(!forecast_not_started().is_empty());
     }
 

@@ -104,29 +104,26 @@ pub fn grok_home(account: &AccountConfig, ctx: &Ctx) -> PathBuf {
 // ---------------------------------------------------------------------------
 // stored login (auth.json) and installed version, read-only
 
-/// One entry of `auth.json`. `K` is `String` only where the token itself
-/// is needed (the unofficial request); everywhere else the key is merely
-/// noticed. The refresh token and everything else in the entry are
-/// skipped by the parser and never held.
+/// Only the access token, issuer and timestamp are needed for expiry checks.
 #[derive(Deserialize)]
-struct AuthEntry<K> {
-    key: Option<K>,
+struct AuthEntry {
+    key: Option<String>,
     expires_at: Option<Value>,
     oidc_issuer: Option<Value>,
 }
 
 #[derive(Deserialize)]
 #[serde(untagged)]
-enum AuthSlot<K> {
-    Entry(AuthEntry<K>),
+enum AuthSlot {
+    Entry(AuthEntry),
     Other(IgnoredAny),
 }
 
-type AuthFile<K> = BTreeMap<String, AuthSlot<K>>;
+type AuthFile = BTreeMap<String, AuthSlot>;
 
 /// Is this the CLI's own OIDC login? A `cursor::session` entry (Grok Build
 /// 2.x) is not one: the billing endpoint rejects that token.
-fn is_oidc_entry<K>(name: &str, entry: &AuthEntry<K>) -> bool {
+fn is_oidc_entry(name: &str, entry: &AuthEntry) -> bool {
     !name.starts_with("cursor::")
         && (name.starts_with(&format!("{ISSUER}::"))
             || entry.oidc_issuer.as_ref().and_then(Value::as_str) == Some(ISSUER))
@@ -141,7 +138,7 @@ pub struct StoredLogin {
     pub has_oidc_login: bool,
     /// It holds some other login (a `cursor::session` of Grok Build 2.x).
     pub has_other_login: bool,
-    /// Expiry of the OIDC access token, as the file states it.
+    /// Earliest expiry established from both the JWT and the login file.
     pub expires_at: Option<EpochSecs>,
 }
 
@@ -153,19 +150,26 @@ impl StoredLogin {
     /// True when starting the agent now would probably make the CLI renew
     /// its login: the access token is expired or about to be.
     pub fn renewal_due(&self, now: EpochSecs) -> bool {
-        self.has_oidc_login
+        self.any_login()
             && self
                 .expires_at
-                .is_some_and(|t| t.saturating_sub(now) < CLI_RENEWAL_MARGIN_SECS)
+                .is_none_or(|t| t.saturating_sub(now) < CLI_RENEWAL_MARGIN_SECS)
     }
 }
 
-/// Read the non-secret facts of `<home>/auth.json`. No token is held.
+fn token_expiry(key: &str, stored: Option<&Value>) -> Option<EpochSecs> {
+    let exp = util::jwt_exp(key)?;
+    match stored {
+        None => Some(exp),
+        Some(value) => Some(exp.min(normalize::epoch_from_json(value)?)),
+    }
+}
+
+/// Read only the facts needed for the renewal guard. No token is returned.
 pub fn stored_login(home: &Path) -> StoredLogin {
-    let Ok(file) = util::read_json_capped::<AuthFile<IgnoredAny>>(
-        &home.join("auth.json"),
-        util::MAX_SMALL_FILE,
-    ) else {
+    let Ok(file) =
+        util::read_json_capped::<AuthFile>(&home.join("auth.json"), util::MAX_SMALL_FILE)
+    else {
         return StoredLogin::default();
     };
     let mut login = StoredLogin {
@@ -176,16 +180,17 @@ pub fn stored_login(home: &Path) -> StoredLogin {
         let AuthSlot::Entry(entry) = slot else {
             continue;
         };
-        if entry.key.is_none() {
+        let Some(key) = entry.key.as_deref().filter(|k| !k.is_empty()) else {
             continue;
-        }
+        };
         if is_oidc_entry(name, entry) {
-            let expiry = entry
-                .expires_at
-                .as_ref()
-                .and_then(normalize::epoch_from_json);
+            let expiry = token_expiry(key, entry.expires_at.as_ref());
+            login.expires_at = if login.has_oidc_login {
+                login.expires_at.min(expiry)
+            } else {
+                expiry
+            };
             login.has_oidc_login = true;
-            login.expires_at = login.expires_at.max(expiry);
         } else {
             login.has_other_login = true;
         }
@@ -386,6 +391,12 @@ fn official_with(
     run_acp: &dyn Fn(&Cmd, &str) -> Result<Value, FetchError>,
 ) -> Result<Reading, FetchError> {
     let not_found = || FetchError::unsupported("grok executable not found");
+    let login = stored_login(install.home);
+    if !active_refresh && login.renewal_due(ctx.now) {
+        return Err(FetchError::expired(
+            "stored Grok login is due for renewal; run grok once",
+        ));
+    }
     let build = install.build_id();
 
     // Step 1: the documented command.
@@ -419,20 +430,19 @@ fn official_with(
                 error,
                 fall_through: false,
             } => return Err(error),
-            CliUsage::Failed { error, .. } => first = Some(error),
+            CliUsage::Failed { error, .. } => {
+                if error.class == FetchErrorClass::RateLimited {
+                    ctx.note_limit();
+                }
+                first = Some(error)
+            }
         }
     }
 
     // Step 2: the agent. Not without a login, and not when starting it
     // would make the CLI renew one.
-    let login = stored_login(install.home);
     if !login.any_login() {
         return Err(FetchError::sign_in("no stored Grok login; run grok login"));
-    }
-    if !active_refresh && login.renewal_due(ctx.now) {
-        return Err(FetchError::expired(
-            "stored Grok login is due for renewal; run grok once",
-        ));
     }
     let cmd = install
         .base_cmd(ctx)
@@ -867,7 +877,9 @@ pub fn reading_from_credits_config(
         .into_iter()
         .flatten()
     {
-        let Some(name) = text(product, "product") else {
+        let Some(name) =
+            text(product, "product").filter(|s| burndeck_core::model::safe_metadata(s))
+        else {
             continue;
         };
         let scope: String = name
@@ -880,7 +892,7 @@ pub fn reading_from_credits_config(
             continue;
         }
         let mut w = window(product.get("usagePercent")).with_scope(scope);
-        w.label = format!("{name} {}", w.label);
+        w.label = burndeck_core::model::safe_label(format!("{name} {}", w.label));
         reading.windows.push(w);
     }
     Ok(reading)
@@ -911,6 +923,9 @@ fn unofficial_with(
         Err(error) if error.class == FetchErrorClass::RateLimited => return first,
         _ => {}
     }
+    if ctx.children.cancelled() {
+        return first;
+    }
     match log_usage(home) {
         Ok(reading) if reading.is_usable() => Ok(reading),
         _ => first,
@@ -934,9 +949,8 @@ struct BillingReply {
 /// token is never refreshed: xAI refresh tokens are single-use, renewing
 /// one here would sign the CLI out.
 fn billing_credentials(home: &Path, now: EpochSecs) -> Result<BillingCredentials, FetchError> {
-    let file =
-        util::read_json_capped::<AuthFile<String>>(&home.join("auth.json"), util::MAX_SMALL_FILE)
-            .map_err(|e| match e {
+    let file = util::read_json_capped::<AuthFile>(&home.join("auth.json"), util::MAX_SMALL_FILE)
+        .map_err(|e| match e {
             ReadError::Missing => FetchError::sign_in("no stored Grok login"),
             other => FetchError::sign_in(format!("stored Grok login: {}", other.phrase())),
         })?;
@@ -953,11 +967,7 @@ fn billing_credentials(home: &Path, now: EpochSecs) -> Result<BillingCredentials
         let Some(key) = entry.key.filter(|k| !k.is_empty()) else {
             continue;
         };
-        let expiry = entry
-            .expires_at
-            .as_ref()
-            .and_then(normalize::epoch_from_json)
-            .or_else(|| util::jwt_exp(&key));
+        let expiry = token_expiry(&key, entry.expires_at.as_ref());
         if best.as_ref().is_none_or(|(t, _)| expiry > *t) {
             best = Some((expiry, key));
         }
@@ -969,14 +979,14 @@ fn billing_credentials(home: &Path, now: EpochSecs) -> Result<BillingCredentials
             FetchError::sign_in("no Grok login in the stored credentials")
         });
     };
+    // A header value must be plain printable ASCII.
+    if !access_token.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(FetchError::sign_in("stored access token is malformed"));
+    }
     if expiry.is_none_or(|t| util::is_expired(t, now)) {
         return Err(FetchError::expired(
             "stored access token expired; run grok once",
         ));
-    }
-    // A header value must be plain printable ASCII.
-    if !access_token.bytes().all(|b| b.is_ascii_graphic()) {
-        return Err(FetchError::sign_in("stored access token is malformed"));
     }
     Ok(BillingCredentials { access_token })
 }
@@ -994,7 +1004,9 @@ fn billing_http(
     if reading.plan.is_none() {
         // The endpoint does not name the plan; the CLI's own log does
         // (local, free).
-        reading.plan = newest_log_entry_of(home).and_then(|entry| entry.plan);
+        reading.plan = newest_log_entry_of(home)
+            .and_then(|entry| entry.plan)
+            .filter(|p| burndeck_core::model::safe_metadata(p));
     }
     Ok(reading)
 }
@@ -1007,7 +1019,7 @@ fn send_billing(credentials: &BillingCredentials, ctx: &Ctx) -> Result<BillingRe
         .header("Authorization", &bearer)
         .header("x-xai-token-auth", "xai-grok-cli")
         .header("Accept", "application/json")
-        .send()?;
+        .send_in(&ctx.children)?;
     Ok(BillingReply {
         status: response.status,
         is_json: response.is_json(),

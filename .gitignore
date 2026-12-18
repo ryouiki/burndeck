@@ -24,3 +24,23 @@ Thumbs.db
 
 # per-agent / per-track cargo target dirs
 target-*/
+
+# Repository-local BURNDECK_HOME and generated files in custom homes
+/.burndeck-home/
+**/config/config.toml
+**/data/states/*.json
+**/data/attempts/
+**/data/claude/*.json
+**/data/claude/*.lock
+**/data/history.jsonl
+**/data/burndeck.log
+**/data/burndeck.log.1
+**/data/ui.json
+**/data/ui-demo.json
+**/data/claude/*.json.*.tmp
+**/data/states/*.json.*.tmp
+**/data/history.jsonl.*.tmp
+**/config/config.toml.*.tmp
+**/data/autostart.json
+settings.json.bak
+settings.json.bak.[0-9]*

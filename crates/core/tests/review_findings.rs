@@ -208,6 +208,7 @@ fn extreme_timestamps_do_not_panic() {
                 scope: None,
             };
             let s = AccountState {
+                fingerprint: None,
                 id: "a".to_string(),
                 last_reading: Some(Reading {
                     source: SourceKind::Official,
@@ -574,7 +575,7 @@ fn an_untouched_long_window_without_a_reset_time_is_in_the_burn_order() {
     assert_eq!(g.caption_kind, CaptionKind::NotStarted);
     assert_eq!(g.status, "미시작");
     assert_eq!(g.excluded_reason, None);
-    assert_eq!(g.queue_note.as_deref(), Some("미시작 · 급하진 않음"));
+    assert_eq!(g.queue_note.as_deref(), Some("미사용 · 리셋 시각 미확인"));
     assert_eq!(
         g.forecast.as_deref(),
         Some(fmt::forecast_not_started().as_str())

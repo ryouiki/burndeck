@@ -42,8 +42,12 @@ clock or the process environment directly, so tests can point it at a temporary 
   unofficial one only when the preference names it;
 - with `official-then-unofficial` the unofficial collector runs only when the official one
   failed or returned no usage number;
-- if nothing usable came back: a number-less reading if there is one, else the first error
+- if nothing usable came back: a rate limit takes precedence, then a number-less reading if there is one, else the first error
   that is not `unsupported`, else the first error.
+
+The rail and CLI use `fetch_report(&collector(account.provider), account, ctx)`. Its
+`rate_limited` flag survives a usable fallback or an earlier error. The app reserves
+attempts before dispatch and persists the backoff alongside each local fingerprint.
 
 What a collector returns:
 
@@ -66,13 +70,35 @@ Not this crate's job: scheduling, back-off, skipping a cycle after `ratelimited`
 - A token is read into memory, sent only to its issuer's fixed HTTPS host, and dropped. It is
   never logged, stored or put in an error. Read credential files into a struct that names
   only the fields you need.
-- Expired token: `FetchError::expired` without a network call (`util::is_expired`).
+- Expired or unverifiable token: `FetchError::expired` without a network call (`util::is_expired`).
 - Unofficial HTTP: host written in the source, redirects refused, one request per fetch, no
   retry. On HTTP 429 return `ratelimited` and do not fall back to a quieter source.
 - A CLI that would renew its own login when started is not started unless the account sets
   `active_refresh = true` (Codex and Grok: `StoredLogin::renewal_due`).
 - Child processes go through `proc` only, started in `ctx.neutral_cwd()`.
 - The name announced to vendors is `ctx.client_name`, never the project name.
+
+## Claude capture and identity
+
+`Ctx::fingerprint` hashes the provider, resolved profile location and executable.
+The default Claude state file is next to the default directory. An explicitly
+configured directory has its own state file inside it. The statusline hook carries
+the fingerprint at setup. A mismatched hook or snapshot cannot populate the new
+profile. The CLI usage cache also requires a nonempty account UUID in the cache and a matching
+login in that profile's credentials or OAuth state. If both provide an ID,
+both must match. The identifiers never leave the parser.
+
+The hook waits up to 300 ms for stdin and up to 1.2 s for its per-alias file lock.
+Both snapshot and session marks are reloaded under the lock. A failed lock still
+allows display of the incoming numbers. The chain shares a 1.5 s budget with
+input and capture. Setup uses hex-encoded UTF-8 to round-trip command text through
+both shells. Execution uses Git Bash when available and Windows PowerShell otherwise.
+
+Interactive sessions use one outstanding write, one queued line and a 4 MiB
+line limit. The absolute deadline covers reads and writes. HTTP uses
+`send_in(&ctx.children)` with a 15 s overall deadline. Shutdown stops waiting for
+synchronous WinHTTP within one 50 ms polling period. An OS call already in progress
+owns its handles until it returns. Cancellation is checked before further I/O.
 
 ## Grok
 
@@ -90,9 +116,9 @@ name comes with the answer. Fields that are zero are omitted by the server: a pe
 - Every Grok child gets `GROK_DISABLE_AUTOUPDATER=1` (otherwise the agent rewrites the user's
   `config.toml`), `GROK_MAXIMUM_VERSION` pinned to the installed version for the managed
   install, and no `XAI_API_KEY` / `GROK_API_KEY`.
-- The agent is not started without a stored login (`signin`), nor when the stored access
-  token is expired or within 10 minutes of it (`expired`), because the CLI would then renew
-  its login. `active_refresh = true` allows it. On a PC where grok is not kept open, the
+- The agent requires a stored login (`signin`). Both official routes check the JWT
+  expiry and any stored expiry before allowing implicit renewal. Unknown expiry or
+  less than ten minutes remaining on either clock yields `expired`. `active_refresh = true` allows it. On a PC where grok is not kept open, the
   default official path therefore stops answering six hours after the last use.
 - Requests the agent sends to the client are refused with `-32601`; `authenticate` is never
   called.
@@ -146,7 +172,7 @@ path or provider:
    - run it with `proc::run(&Cmd::new(path).arg(..).env(..).cwd(ctx.neutral_cwd()).timeout(..))`
      or a `proc::Session`; map failures with `ProcError::to_fetch_error` /
      `SessionError::to_fetch_error`;
-   - for HTTP use `http::Request::get(HOST, path).header(..).send()` with a `const HOST`;
+   - for HTTP use `http::Request::get(HOST, path).header(..).send_in(&ctx.children)` with a `const HOST`;
      map failures with `HttpError::to_fetch_error`;
    - `account.config_dir` (through `ctx.expand_path`) selects the CLI's home when set.
 4. Keep network and process use behind a small seam (see `codex::unofficial_with`) so that a

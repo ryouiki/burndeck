@@ -2,7 +2,7 @@
 //! menus.
 
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
@@ -11,7 +11,8 @@ use windows::Win32::Foundation::{
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey, MOD_ALT,
+    MOD_CONTROL, MOD_NOREPEAT, TME_LEAVE, TRACKMOUSEEVENT, VK_B,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DestroyWindow,
@@ -94,10 +95,64 @@ pub trait Handler {
 /// already running (a `SetWindowPos` or `SetForegroundWindow` made by the
 /// handler sends them synchronously). They are answered by the system's
 /// default and followed by a posted [`msg::SYNC`].
-const RESYNC: [u32; 3] = [msg::DPICHANGED, msg::ACTIVATE, msg::DISPLAYCHANGE];
+const RESYNC: [u32; 4] = [
+    msg::DPICHANGED,
+    msg::ACTIVATE,
+    msg::DISPLAYCHANGE,
+    msg::SETTINGCHANGE,
+];
+
+pub const GHOST_HOTKEY: usize = 1;
+pub fn ghost_hotkey(hwnd: HWND, enable: bool) -> bool {
+    // SAFETY: the registration is scoped to the rail's message queue and HWND.
+    unsafe {
+        if enable {
+            RegisterHotKey(
+                hwnd,
+                GHOST_HOTKEY as i32,
+                MOD_ALT | MOD_CONTROL | MOD_NOREPEAT,
+                u32::from(VK_B.0),
+            )
+            .is_ok()
+        } else {
+            UnregisterHotKey(hwnd, GHOST_HOTKEY as i32).is_ok()
+        }
+    }
+}
 
 struct Dispatch {
     handler: Rc<RefCell<dyn Handler>>,
+    attached: RefCell<Vec<HWND>>,
+    deferred: RefCell<std::collections::VecDeque<Msg>>,
+}
+
+impl Dispatch {
+    // Drain immediately after releasing the outer borrow. A posted message
+    // cannot reach a window that was destroyed during the call.
+    fn drain(&self) {
+        while let Ok(mut handler) = self.handler.try_borrow_mut() {
+            let Some(m) = self.deferred.borrow_mut().pop_front() else {
+                break;
+            };
+            handler.message(&m);
+        }
+    }
+}
+
+/// Allows replacement windows to join this host without an ownership cycle.
+#[derive(Default)]
+pub(crate) struct Attachments(Weak<Dispatch>);
+impl Attachments {
+    pub fn attach(&self, hwnd: HWND) {
+        let Some(dispatch) = self.0.upgrade() else {
+            return;
+        };
+        // SAFETY: Host clears the pointer before releasing the dispatch.
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, Rc::as_ptr(&dispatch) as isize);
+        }
+        dispatch.attached.borrow_mut().push(hwnd);
+    }
 }
 
 /// Owns a handler and routes window messages to it.
@@ -107,37 +162,34 @@ struct Dispatch {
 /// [`msg::SYNC`] for the ones that matter.
 pub struct Host<H: Handler + 'static> {
     handler: Rc<RefCell<H>>,
-    dispatch: Box<Dispatch>,
-    attached: RefCell<Vec<HWND>>,
+    dispatch: Rc<Dispatch>,
 }
 
 impl<H: Handler + 'static> Host<H> {
     pub fn new(handler: H) -> Host<H> {
         let handler = Rc::new(RefCell::new(handler));
-        let dispatch = Box::new(Dispatch {
+        let dispatch = Rc::new(Dispatch {
             handler: handler.clone(),
+            attached: RefCell::default(),
+            deferred: RefCell::default(),
         });
-        Host {
-            handler,
-            dispatch,
-            attached: RefCell::new(Vec::new()),
-        }
+        Host { handler, dispatch }
     }
 
     /// Route the messages of `hwnd` (a window of [`create_popup`]) here.
     pub fn attach(&self, hwnd: HWND) {
-        let pointer: *const Dispatch = &*self.dispatch;
-        // SAFETY: the pointer stays valid until `drop`, which clears it from
-        // every attached window first.
-        unsafe {
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, pointer as isize);
-        }
-        self.attached.borrow_mut().push(hwnd);
+        self.attachments().attach(hwnd);
+    }
+
+    pub(crate) fn attachments(&self) -> Attachments {
+        Attachments(Rc::downgrade(&self.dispatch))
     }
 
     /// Run `f` on the handler. `None` when called from inside a message.
     pub fn with<R>(&self, f: impl FnOnce(&mut H) -> R) -> Option<R> {
-        self.handler.try_borrow_mut().ok().map(|mut h| f(&mut h))
+        let value = self.handler.try_borrow_mut().ok().map(|mut h| f(&mut h));
+        self.dispatch.drain();
+        value
     }
 
     /// Deliver a message through the window procedure, as input would be.
@@ -186,7 +238,7 @@ impl<H: Handler + 'static> Host<H> {
 
 impl<H: Handler + 'static> Drop for Host<H> {
     fn drop(&mut self) {
-        for hwnd in self.attached.borrow().iter() {
+        for hwnd in self.dispatch.attached.borrow().iter() {
             // SAFETY: clearing the pointer before `dispatch` is freed; a
             // window that is gone already makes the call fail harmlessly.
             unsafe {
@@ -206,10 +258,15 @@ unsafe extern "system" fn window_proc(
     if pointer.is_null() {
         return DefWindowProcW(hwnd, id, wparam, lparam);
     }
-    // SAFETY: set by `Host::attach`, cleared before the Dispatch is freed.
-    // The Rc is cloned so the handler outlives this call whatever happens
-    // to the Host meanwhile.
-    let handler = (*pointer).handler.clone();
+    // SAFETY: Host or another in-flight dispatch keeps this Rc alive.
+    Rc::increment_strong_count(pointer);
+    let dispatch = Rc::from_raw(pointer);
+    if id == windows::Win32::UI::WindowsAndMessaging::WM_NCDESTROY {
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        dispatch.attached.borrow_mut().retain(|h| *h != hwnd);
+        return DefWindowProcW(hwnd, id, wparam, lparam);
+    }
+    let handler = &dispatch.handler;
     let message = Msg {
         hwnd,
         id,
@@ -218,6 +275,15 @@ unsafe extern "system" fn window_proc(
     };
     let reply = match handler.try_borrow_mut() {
         Ok(mut h) => h.message(&message),
+        Err(_)
+            if matches!(
+                id,
+                msg::CLOSE | msg::DESTROY | msg::ENDSESSION | msg::HOTKEY
+            ) =>
+        {
+            dispatch.deferred.borrow_mut().push_back(message);
+            return LRESULT(0);
+        }
         Err(_) => {
             if RESYNC.contains(&id) {
                 let _ = PostMessageW(hwnd, msg::SYNC, WPARAM(0), LPARAM(0));
@@ -225,6 +291,7 @@ unsafe extern "system" fn window_proc(
             Reply::Default
         }
     };
+    dispatch.drain();
     match reply {
         Reply::Default => DefWindowProcW(hwnd, id, wparam, lparam),
         Reply::Done(result) => LRESULT(result),
@@ -233,6 +300,7 @@ unsafe extern "system" fn window_proc(
             if let Ok(mut h) = handler.try_borrow_mut() {
                 h.menu_choice(choice);
             }
+            dispatch.drain();
             LRESULT(0)
         }
     }

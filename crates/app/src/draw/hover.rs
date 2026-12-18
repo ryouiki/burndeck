@@ -12,7 +12,17 @@ use crate::layout::{HoverHit, HoverLayout};
 use crate::theme::SURFACE_ALPHA_ACTIVE;
 
 /// The card's only action.
-pub const REFRESH_LABEL: &str = "새로고침";
+pub const REFRESH_LABEL: &str = "가능한 계정 모두 새로고침";
+
+pub(super) fn action_label(account: &AccountView, refreshing: bool) -> &'static str {
+    if account.trust == Trust::Manual {
+        "설정 파일 열기"
+    } else if refreshing {
+        "새로고침 중"
+    } else {
+        REFRESH_LABEL
+    }
+}
 
 /// "6분 전 · statusline": age and collector method of the shown numbers.
 fn provenance(account: &AccountView) -> String {
@@ -26,9 +36,9 @@ fn provenance(account: &AccountView) -> String {
 /// "38%", "0% 추정", "미시작" or "—" for a window.
 pub(super) fn value_text(window: Option<&WindowView>) -> String {
     match window {
+        Some(w) if w.estimated => format!("{} {}", fmt::percent_opt(w.used), fmt::ESTIMATED),
         Some(w) if w.not_started => fmt::NOT_STARTED.to_string(),
         Some(w) => match w.used {
-            Some(used) if w.estimated => format!("{} {}", fmt::percent(used), fmt::ESTIMATED),
             Some(used) => fmt::percent(used),
             None => fmt::DASH.to_string(),
         },
@@ -38,49 +48,80 @@ pub(super) fn value_text(window: Option<&WindowView>) -> String {
 
 fn paint_header(canvas: &Canvas<'_>, ink: &Ink<'_>, account: &AccountView, l: &HoverLayout) {
     parts::chip(canvas, ink, l.chip, account);
-    let header = l.header;
-    let gap = ink.px(7.0).round();
-
-    // Right: where the numbers come from.
-    let source = provenance(account);
-    let source_style = ink.pill(ink.p.muted);
-    let source_w = canvas
-        .measure(&source, &source_style)
-        .ceil()
-        .min((header.w * 0.5).floor());
-    if !source.is_empty() {
-        let rect = Rect::new(
-            header.right() - source_w - 1.0,
-            header.y,
-            source_w + 1.0,
-            header.h,
-        );
-        canvas.text(&source, rect, Align::Right, &source_style);
+    let mut title = l.header;
+    if l.max_scroll > 0 {
+        title.w -= ink.px(92.0);
     }
-
-    // Left: the label, then the plan as a pill when both fit.
-    let title_style = ink.title();
-    let room = header.w
-        - if source.is_empty() {
-            0.0
+    canvas.text(&account.label, title, Align::Left, &ink.title());
+    let source = provenance(account);
+    let style = ink.pill(ink.p.muted);
+    let mut details = l.details;
+    if let Some(plan) = account.plan.as_deref().filter(|v| !v.is_empty()) {
+        let width = parts::pill_width(canvas, ink, plan);
+        if width <= details.w {
+            parts::pill(canvas, ink, plan, details.x, details.cy());
         } else {
-            source_w + gap
-        };
-    let title_w = canvas.measure(&account.label, &title_style).ceil();
-    let plan = account.plan.as_deref().filter(|p| !p.trim().is_empty());
-    let pill_w = plan.map_or(0.0, |p| parts::pill_width(canvas, ink, p));
-    let show_pill = plan.is_some() && title_w + gap + pill_w <= room;
-    let title_room = if show_pill { room - gap - pill_w } else { room };
-    let title_rect = Rect::new(header.x, header.y, title_room.max(0.0), header.h);
-    canvas.text(&account.label, title_rect, Align::Left, &title_style);
-    if let (true, Some(plan)) = (show_pill, plan) {
-        parts::pill(
-            canvas,
-            ink,
-            plan,
-            header.x + title_w.min(title_room) + gap,
-            header.cy(),
+            canvas.text(plan, details, Align::Left, &style);
+        }
+        let gap = width + ink.px(6.0);
+        details.x += gap;
+        details.w -= gap;
+    }
+    if !details.is_empty() {
+        canvas.text(&source, details, Align::Right, &style);
+    }
+    let primary = account.long.as_ref().or(account.short.as_ref());
+    let mut pool = l.pool;
+    if let Some(extra) = model::satellite(account) {
+        let value = format!("{}  {}", pool_label(extra), value_text(Some(extra)));
+        let width = canvas.measure(&value, &style).ceil().min(pool.w * 0.65) + 1.0;
+        canvas.text(
+            &value,
+            Rect::new(pool.right() - width, pool.y, width, pool.h),
+            Align::Right,
+            &style.color(ink.p.violet),
         );
+        pool.w -= width + ink.px(6.0);
+    }
+    if let Some(w) = primary {
+        let name = pool_name(w).unwrap_or("기본 한도");
+        canvas.text(name, pool, Align::Left, &ink.pill(ink.p.fg));
+    }
+}
+
+fn pool_name(w: &WindowView) -> Option<&str> {
+    let scope = w.scope.as_deref()?;
+    Some(
+        w.label
+            .rsplit_once(' ')
+            .filter(|(_, period)| matches!(*period, "주간" | "월간" | "5시간"))
+            .map_or(scope, |(name, _)| name),
+    )
+}
+
+pub(super) fn pool_label(w: &WindowView) -> String {
+    match pool_name(w) {
+        Some(name) if !w.label.to_lowercase().contains(&name.to_lowercase()) => {
+            format!("{name} {}", w.label)
+        }
+        _ => w.label.clone(),
+    }
+}
+
+pub(super) fn reset_text(scene: &Scene<'_>, w: &WindowView, full: bool) -> String {
+    let now = scene.board.generated_at;
+    match w.resets_at {
+        Some(at) if full => format!(
+            "{}{}{}",
+            fmt::reset_line(at, now, &scene.clock),
+            fmt::SEP,
+            fmt::duration(at.saturating_sub(now))
+        ),
+        Some(at) => fmt::reset_stamp(at, now, &scene.clock),
+        None if w.estimated => fmt::NO_RESET_INFO.to_string(),
+        None if w.not_started => fmt::NOT_STARTED.to_string(),
+        None if full => fmt::NO_RESET_INFO.to_string(),
+        None => fmt::DASH.to_string(),
     }
 }
 
@@ -95,13 +136,29 @@ fn paint_row(
     let (label, mut bar, value) = rects;
     match window {
         Some(window) => {
-            canvas.text(&window.label, label, Align::Left, &ink.small(ink.p.muted));
+            let name = pool_label(window);
+            let style = ink.small(ink.p.muted);
+            if canvas.measure(&name, &style) > label.w {
+                if let Some((first, last)) = name.rsplit_once(' ') {
+                    canvas.text(first, label, Align::Left, &style);
+                    canvas.text(last, label.offset(0.0, ink.px(16.0)), Align::Left, &style);
+                } else {
+                    canvas.text(&name, label, Align::Left, &style);
+                }
+            } else {
+                canvas.text(&name, label, Align::Left, &style);
+            }
         }
         // Nothing to name: the empty bar takes the label's place too.
         None => bar = Rect::new(label.x, bar.y, bar.right() - label.x, bar.h),
     }
     parts::bar(canvas, ink, bar, gauge);
-    let text = value_text(window);
+    // An untouched bucket still has a measured 0%. The reset line says
+    // that its clock has not started yet.
+    let text = match window {
+        Some(w) if w.not_started && !w.estimated => fmt::percent_opt(w.used),
+        _ => value_text(window),
+    };
     let plain = window.is_some_and(|w| w.used.is_some() && !w.not_started);
     let color = if gauge.violet.is_some_and(|(from, _)| from == 0.0) {
         ink.p.violet
@@ -144,7 +201,6 @@ pub fn paint(
         p: &scene.palette,
         s: l.scale,
     };
-    let now = scene.board.generated_at;
     parts::body(canvas, &ink, l.body, l.radius, SURFACE_ALPHA_ACTIVE);
     paint_header(canvas, &ink, account, l);
 
@@ -157,53 +213,58 @@ pub fn paint(
         &model::long_gauge(account),
         (l.long_label, l.long_bar, l.long_value),
     );
-    let reset = match long {
-        Some(w) => match (w.resets_at, w.secs_left(now)) {
-            (Some(at), Some(left)) => format!(
-                "{}{}{}",
-                fmt::reset_line(at, now, &scene.clock),
-                fmt::SEP,
-                fmt::duration(left)
-            ),
-            _ if w.not_started => fmt::NOT_STARTED.to_string(),
-            _ => fmt::NO_RESET_INFO.to_string(),
-        },
-        None => fmt::NO_LIMIT_INFO.to_string(),
-    };
-    // Under the bar; with no window the bar starts at the label column.
-    let reset_rect = match long {
-        Some(_) => l.reset_line,
-        None => Rect::new(
-            l.long_label.x,
-            l.reset_line.y,
-            l.reset_line.right() - l.long_label.x,
-            l.reset_line.h,
-        ),
-    };
-    canvas.text(&reset, reset_rect, Align::Left, &ink.pill(ink.p.muted));
+    let reset = long.map_or_else(
+        || fmt::NO_LIMIT_INFO.to_string(),
+        |w| reset_text(scene, w, true),
+    );
+    let style = ink.pill(ink.p.muted);
+    canvas.text(&reset, l.reset_line, Align::Left, &style);
 
-    // Short window; an account without one shows its first extra pool there.
-    let rects = (l.short_label, l.short_bar, l.short_value);
-    match (&account.short, account.extras.first()) {
-        (Some(_), _) => paint_row(
+    if let Some(short) = &account.short {
+        paint_row(
             canvas,
             &ink,
-            account.short.as_ref(),
+            Some(short),
             &model::short_gauge(account),
-            rects,
-        ),
-        (None, Some(extra)) => {
-            let gauge = Gauge {
-                texture: model::long_gauge(account).texture,
-                used: extra.used.map(|u| u.clamp(0.0, 1.0) as f32),
-                elapsed: extra.elapsed.map(|e| e.clamp(0.0, 1.0) as f32),
-                amber: None,
-                violet: None,
-                counts: matches!(account.trust, Trust::Live | Trust::Stale),
-            };
-            paint_row(canvas, &ink, Some(extra), &gauge, rects);
-        }
-        (None, None) => {}
+            (l.short_label, l.short_bar, l.short_value),
+        );
+        canvas.text(
+            &reset_text(scene, short, true),
+            l.short_reset,
+            Align::Left,
+            &style,
+        );
+    }
+    for &(index, rect) in &l.extras {
+        let w = &account.extras[index];
+        let dy = rect.y - l.short_label.y;
+        let offset = |r: Rect| r.offset(0.0, dy);
+        paint_row(
+            canvas,
+            &ink,
+            Some(w),
+            &model::extra_gauge(account, w),
+            (
+                offset(l.short_label),
+                offset(l.short_bar),
+                offset(l.short_value),
+            ),
+        );
+        canvas.text(
+            &reset_text(scene, w, true),
+            offset(l.short_reset),
+            Align::Left,
+            &style,
+        );
+    }
+    if l.max_scroll > 0 {
+        let start = l.extras.first().map_or(0, |(i, _)| *i + 1);
+        canvas.text(
+            &format!("휠 {start}/{}", account.extras.len()),
+            l.details.offset(0.0, -ink.px(20.0)),
+            Align::Right,
+            &style,
+        );
     }
 
     // The forecast sentence, in the colour of what it asks for.
@@ -232,14 +293,27 @@ pub fn paint(
         canvas.text(note, rect, Align::Right, &style);
         message_rect.w -= width + ink.px(8.0);
     }
-    canvas.text(message, message_rect, Align::Left, &ink.body(color));
+    canvas.text(
+        &model::qualified(account, message),
+        message_rect,
+        Align::Left,
+        &ink.body(color),
+    );
 
+    let mut action = action_label(account, scene.refreshing).to_string();
+    if account.trust != Trust::Manual && !scene.refreshing {
+        if let Some(minutes) = scene.retry_minutes {
+            action = format!("{minutes}분 뒤 다시 가능");
+        }
+    }
     paint_button(
         canvas,
         &ink,
         l.refresh_button,
-        REFRESH_LABEL,
-        hover == HoverHit::Refresh,
+        &action,
+        hover == HoverHit::Refresh
+            && (account.trust == Trust::Manual
+                || (!scene.refreshing && scene.retry_minutes.is_none())),
     );
 }
 
@@ -257,8 +331,11 @@ mod tests {
         assert_eq!(value_text(cb.short.as_ref()), "미시작");
         // Claude C's 5 hour window ended since it was read.
         let c = b.account("claude-c").unwrap();
-        assert_eq!(value_text(c.short.as_ref()), "미시작");
+        assert_eq!(value_text(c.short.as_ref()), "0% 추정");
         let ent = b.account("gemini-ent").unwrap();
+        assert_eq!(action_label(ent, false), "설정 파일 열기");
+        assert_eq!(action_label(cb, false), REFRESH_LABEL);
+        assert_eq!(action_label(cb, true), "새로고침 중");
         assert_eq!(provenance(ent), "");
         assert_eq!(value_text(ent.long.as_ref()), "—");
     }

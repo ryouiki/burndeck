@@ -6,50 +6,130 @@ use std::io::{self, Write};
 use std::path::Path;
 
 use burndeck_collect::{claude, util, Ctx};
-use burndeck_core::store;
+use burndeck_core::{store, AccountConfig, Config, ConfigError, Provider};
 use serde_json::{json, Value};
 
 use crate::paths::Paths;
 
 const BAD_SETTINGS: &str = "settings.json의 형식을 확인하세요. 파일을 변경하지 않았습니다.";
 
-/// Quote a command as one argument to the Git Bash statusline invocation.
-/// Single quotes keep dollars, backticks and embedded double quotes literal.
-fn chained(command: &str) -> String {
-    if !command.contains(['"', '$', '\x60', '\\']) {
-        format!(" --chain \"{command}\"")
-    } else {
-        format!(" --chain '{}'", command.replace('\'', "'\\''"))
+// Single ASCII argument, independent of either shell's quoting and expansion.
+// It is an encoding, not a secret: the original is recovered verbatim.
+pub(super) fn decode(hex: &str) -> Option<String> {
+    if hex.is_empty() || !hex.len().is_multiple_of(2) || !hex.is_ascii() {
+        return None;
     }
+    let bytes = (0..hex.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&hex[i..i + 2], 16).ok())
+        .collect::<Option<Vec<u8>>>()?;
+    String::from_utf8(bytes).ok()
 }
 
-fn wrapper(exe: &Path, account: &str, previous: &str) -> String {
-    let mut command = claude::statusline_command(exe, account);
-    // Keep the tilde outside quotes so Git Bash expands the home folder.
-    if let Some(rest) = command.strip_prefix("\"~/") {
-        command = format!("~/\"{rest}");
+pub(super) fn parse_key(s: &str) -> Option<u64> {
+    if s.len() != 16 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
     }
-    if previous.is_empty() {
-        return command;
+    u64::from_str_radix(s, 16).ok()
+}
+
+/// Recognize only a complete generated invocation. In particular, never
+/// strip a suffix like a pipe, a redirection or a second command.
+fn generated(previous: &str) -> Option<(&str, Option<u64>, String)> {
+    let (prefix, tail) = previous.split_once(" statusline --account ")?;
+    // A path that merely ends in our executable may itself be an
+    // argument to another command. Accept only our literal path forms.
+    let (root, quoted) = prefix.split_once('/').unwrap_or(("", prefix));
+    let drive = root.len() == 2 && root.as_bytes()[0].is_ascii_alphabetic() && root.ends_with(':');
+    let path = if let Some(literal) = quoted.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+        if !(drive || matches!(root, "~" | "." | ""))
+            || literal.replace(r#"'"'"'"#, "").contains('\'')
+        {
+            return None;
+        }
+        literal
+    } else {
+        let old = prefix.strip_prefix("~/").unwrap_or(prefix);
+        let old = if let Some(inner) = old.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            inner
+        } else if !old.contains(char::is_whitespace) {
+            old
+        } else {
+            return None;
+        };
+        if old.contains(['|', '&', ';', '>', '<', '\n', '\r', '"', '\'', '$', '\x60']) {
+            return None;
+        }
+        old
+    };
+    let name = path.rsplit('/').next()?;
+    if !name.eq_ignore_ascii_case("burndeck.exe") {
+        return None;
     }
-    // Reinstalling, moving the binary or changing the local alias must
-    // never chain back into another copy of the helper.
-    if let Some((prefix, tail)) = previous.split_once(" statusline --account ") {
-        let name = prefix
-            .trim_matches('"')
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("");
-        if name.eq_ignore_ascii_case("burndeck.exe") || name.eq_ignore_ascii_case("burndeck") {
-            if let Some((_, chain)) = tail.split_once(" --chain ") {
-                command.push_str(" --chain ");
-                command.push_str(chain);
+    if tail.ends_with(char::is_whitespace) {
+        return None;
+    }
+    let (id, args) = tail.split_once(' ').unwrap_or((tail, ""));
+    if id.is_empty()
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'-'))
+    {
+        return None;
+    }
+    if let Some(rest) = args.strip_prefix("--profile ") {
+        let (key, encoded) = rest
+            .split_once(" --chain-hex ")
+            .map_or((rest, None), |(k, v)| (k, Some(v)));
+        let chain = if let Some(hex) = encoded {
+            decode(hex)?
+        } else {
+            String::new()
+        };
+        return Some((id, Some(parse_key(key)?), chain));
+    }
+    // Earlier releases quoted simple commands or used Bash single quotes.
+    let chain = if args.is_empty() {
+        String::new()
+    } else {
+        let arg = args.strip_prefix("--chain ")?;
+        if let Some(inner) = arg.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+            if inner.contains(['"', '$', '\\', '\x60']) {
+                return None;
             }
-            return command;
+            inner.to_owned()
+        } else {
+            let inner = arg.strip_prefix('\'')?.strip_suffix('\'')?;
+            if inner.replace("'\\''", "").contains('\'') {
+                return None;
+            }
+            inner.replace("'\\''", "'")
+        }
+    };
+    Some((id, None, chain))
+}
+
+fn wrapper(exe: &Path, account: &str, profile: u64, previous: &str) -> String {
+    use std::fmt::Write;
+    let mut command = format!(
+        "{} --profile {profile:016x}",
+        claude::statusline_command(exe, account)
+    );
+    let original = generated(previous).map(|(_, _, chain)| chain);
+    let original = original.as_deref().unwrap_or(previous);
+    if !original.is_empty() {
+        command.push_str(" --chain-hex ");
+        for byte in original.bytes() {
+            let _ = write!(command, "{byte:02x}");
         }
     }
-    command.push_str(&chained(previous));
     command
+}
+
+pub(super) fn hook_matches(a: &AccountConfig, ctx: &Ctx) -> bool {
+    claude::configured_statusline_command(a, ctx).is_some_and(|cmd| {
+        generated(&cmd).is_some_and(|(id, key, _)| id == a.id && key == Some(ctx.fingerprint(a)))
+    })
 }
 
 fn backup(dir: &Path, bytes: &[u8]) -> io::Result<String> {
@@ -72,7 +152,13 @@ fn backup(dir: &Path, bytes: &[u8]) -> io::Result<String> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
-fn install(dir: &Path, exe: &Path, account: &str, apply: bool) -> Result<String, String> {
+fn install(
+    dir: &Path,
+    exe: &Path,
+    account: &str,
+    profile: u64,
+    apply: bool,
+) -> Result<String, String> {
     let path = dir.join("settings.json");
     let original = match util::read_capped(&path, util::MAX_SMALL_FILE) {
         Ok(bytes) => Some(bytes),
@@ -94,9 +180,13 @@ fn install(dir: &Path, exe: &Path, account: &str, apply: bool) -> Result<String,
     }
     let previous = match line.get("command") {
         None => "",
-        Some(v) => v.as_str().ok_or(BAD_SETTINGS)?.trim(),
+        Some(v) => v.as_str().ok_or(BAD_SETTINGS)?,
     };
-    line["command"] = json!(wrapper(exe, account, previous));
+    let command = wrapper(exe, account, profile, previous);
+    if command.encode_utf16().count() > 30000 {
+        return Err("기존 명령이 너무 길어 변경하지 않았습니다.".into());
+    }
+    line["command"] = json!(command);
     line["type"] = json!("command");
     let changed = root.get("statusLine") != Some(&line);
     let entry = json!({"statusLine": {"type": "command", "command": line["command"]}});
@@ -120,7 +210,7 @@ fn install(dir: &Path, exe: &Path, account: &str, apply: bool) -> Result<String,
             .map_err(|_| "settings.json 저장에 실패했습니다.")?;
         summary
     };
-    Ok(format!("{preview}\n{summary}"))
+    Ok(format!("{preview}\n{summary}\n기존 명령은 원문 그대로 연결합니다. 입력과 저장을 포함해 1.5초 안에 끝나지 않으면 기본 상태줄을 표시합니다."))
 }
 
 fn login_lines(dir: &str, account: &str) -> String {
@@ -147,12 +237,49 @@ Remove-Item Env:\CLAUDE_CONFIG_DIR"#
     )
 }
 
+fn profile_for(paths: &Paths, ctx: &Ctx, dir: &Path, id: &str) -> Result<AccountConfig, String> {
+    let mut a = AccountConfig::new(id, Provider::Claude, "", "A");
+    match Config::load(&paths.config) {
+        Ok(config) => {
+            let configured = config
+                .account(id)
+                .ok_or("경고 · config.toml에 해당 계정 ID가 없습니다. 먼저 계정을 추가하세요.")?;
+            if configured.provider != Provider::Claude
+                || burndeck_collect::path_key(&claude::login_dir(configured, ctx))
+                    != burndeck_collect::path_key(dir)
+            {
+                return Err(
+                    "경고 · config.toml의 계정과 지정한 설정 폴더가 다릅니다. 변경하지 않았습니다."
+                        .into(),
+                );
+            }
+            a = configured.clone();
+        }
+        Err(ConfigError::NotFound) => {
+            if burndeck_collect::path_key(&ctx.home.join(".claude"))
+                != burndeck_collect::path_key(dir)
+            {
+                a.config_dir = Some(ctx.display_path(dir));
+            }
+        }
+        Err(e) => return Err(crate::worker::diagnostic(paths, &e)),
+    }
+    Ok(a)
+}
+
 pub fn claude_setup(raw: &str, account: &str, apply: bool) -> Result<String, String> {
     let paths = Paths::from_env().ok_or("설정 폴더를 찾을 수 없습니다.")?;
-    let ctx = Ctx::from_system(paths.data_dir);
+    let ctx = Ctx::from_system(&paths.data_dir);
     let dir = ctx.expand_path(raw);
     let exe = std::env::current_exe().map_err(|_| "실행 파일 경로를 확인할 수 없습니다.")?;
-    let report = install(&dir, Path::new(&ctx.display_path(&exe)), account, apply)?;
+    let profile = profile_for(&paths, &ctx, &dir, account)?;
+    let report = install(
+        &dir,
+        Path::new(&ctx.display_path(&exe)),
+        account,
+        ctx.fingerprint(&profile),
+        apply,
+    )?;
     let display = ctx.display_path(&dir);
     let example = if display
         .replace('/', "\\")
@@ -180,12 +307,12 @@ mod tests {
         let old =
             br#"{"extra":42,"statusLine":{"type":"command","command":"echo old","padding":2}}"#;
         fs::write(&path, old).unwrap();
-        let preview = install(&dir, exe, "claude-b", false).unwrap();
+        let preview = install(&dir, exe, "claude-b", 42, false).unwrap();
         assert!(preview.contains("--chain") && !preview.contains("extra"));
         assert_eq!(fs::read(&path).unwrap(), old);
         let backup = dir.join("settings.json.bak");
         assert!(!backup.exists());
-        install(&dir, exe, "claude-b", true).unwrap();
+        install(&dir, exe, "claude-b", 42, true).unwrap();
         assert_eq!(fs::read(&backup).unwrap(), old);
         let applied = fs::read(&path).unwrap();
         let json: Value = serde_json::from_slice(&applied).unwrap();
@@ -193,14 +320,45 @@ mod tests {
         assert_eq!(json["statusLine"]["padding"], 2);
         assert_eq!(
             json["statusLine"]["command"],
-            r#""test folder/burndeck.exe" statusline --account claude-b --chain "echo old""#
+            wrapper(exe, "claude-b", 42, "echo old")
         );
-        install(&dir, exe, "claude-b", true).unwrap();
+        install(&dir, exe, "claude-b", 42, true).unwrap();
         assert!(!dir.join("settings.json.bak.1").exists());
-        install(&dir, exe, "claude-c", true).unwrap();
+        install(&dir, exe, "claude-c", 42, true).unwrap();
         assert_eq!(fs::read(dir.join("settings.json.bak.1")).unwrap(), applied);
         assert_eq!(fs::read(backup).unwrap(), old);
         fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn setup_rejects_wrong_profile_and_preserves_compound_commands() {
+        let home = crate::test_dir("profile");
+        let paths = Paths::in_folder(&home);
+        let ctx = Ctx::new(0, &paths.data_dir, &home, |_| None);
+        let a = AccountConfig::new("claude", Provider::Claude, "", "A");
+        Config {
+            accounts: vec![a],
+            ..Default::default()
+        }
+        .save(&paths.config)
+        .unwrap();
+        assert!(profile_for(&paths, &ctx, &home.join(".claude-b"), "claude").is_err());
+        assert!(profile_for(&paths, &ctx, &home.join(".claude"), "claude").is_ok());
+        for old in [
+            "  echo old  ",
+            "burndeck.exe statusline --account old | more",
+            "echo D:/dir/burndeck.exe statusline --account old",
+            r#"echo "$WORD" | grep '한글'"#,
+        ] {
+            let exe = Path::new(r"D:\my tools\burndeck.exe");
+            let cmd = wrapper(exe, "claude", 1, old);
+            assert_eq!(generated(&cmd).unwrap().2, old);
+            assert_eq!(wrapper(exe, "claude", 1, &cmd), cmd);
+            assert!(
+                matches!(crate::cli::parse(["statusline","--account","claude","--chain-hex",cmd.rsplit_once(' ').unwrap().1].into_iter().map(String::from)),Ok(crate::cli::Command::Statusline{chain:Some(c),..}) if c==old)
+            );
+        }
+        fs::remove_dir_all(home).unwrap();
     }
 
     #[test]
@@ -208,11 +366,11 @@ mod tests {
         let dir = crate::test_dir("damaged");
         let exe = Path::new("burndeck.exe");
         let path = dir.join("settings.json");
-        install(&dir, exe, "test", false).unwrap();
+        install(&dir, exe, "test", 42, false).unwrap();
         assert!(!path.exists());
         for bad in ["{", "[]", r#"{"statusLine":{"command":42}}"#] {
             fs::write(&path, bad).unwrap();
-            assert!(install(&dir, exe, "test", true).is_err());
+            assert!(install(&dir, exe, "test", 42, true).is_err());
             assert_eq!(fs::read_to_string(&path).unwrap(), bad);
         }
         fs::remove_dir_all(dir).unwrap();

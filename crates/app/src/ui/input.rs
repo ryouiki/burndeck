@@ -22,9 +22,11 @@ impl App {
     /// True when a client-area point is on the rail strip (the whole
     /// collapsed rail, or the header of the panel).
     fn on_strip(&self, y: i32) -> bool {
-        self.view
-            .as_ref()
-            .is_some_and(|view| (y as f32) < view.rail().body.h)
+        self.view.as_ref().is_some_and(|view| {
+            let strip = view.rail().body;
+            let py = y as f32 + view.body().y;
+            py >= strip.y && py < strip.bottom()
+        })
     }
 
     pub(super) fn rail_mouse_move(&mut self, x: i32, y: i32) {
@@ -41,7 +43,10 @@ impl App {
             self.inside = true;
             win::track_leave(hwnd);
         }
-        let hit = self.hit_at(x, y);
+        let hit = match self.hit_at(x, y) {
+            Hit::QueueRow(_) | Hit::PanelRow(_) => Hit::Body,
+            hit => hit,
+        };
         if hit != self.hover || entered {
             self.hover = hit;
             self.rail_dirty = true;
@@ -91,8 +96,7 @@ impl App {
         let hwnd = self.rail.body();
         self.press = Some(Press {
             start: win::client_to_screen(hwnd, x, y),
-            anchor: self.anchor,
-            offset: (self.origin.0 - self.anchor.0, self.origin.1 - self.anchor.1),
+            grab: (x, y),
             hit: self.hit_at(x, y),
             header: self.on_strip(y),
             dragging: false,
@@ -147,42 +151,81 @@ impl App {
             }
             press.dragging = true;
         }
-        let (x, y) = (press.anchor.0 + dx, press.anchor.1 + dy);
-        let offset = press.offset;
+        let (x, y) = (screen.0 - press.grab.0, screen.1 - press.grab.1);
         if started {
             self.hide_card();
         }
-
-        let body = self.rail_body_size();
-        let rect = IRect::from_size(x, y, body.0, body.1);
-        let work = win::work_area_of(rect).unwrap_or_else(|| self.work_area());
-        let seat = place::snap(x, y, body, work, self.scale);
-        self.anchor = (seat.x, seat.y);
+        let Some(view) = &self.view else {
+            return;
+        };
+        let body = IRect::from_rect(&view.body());
+        let strip = IRect::from_rect(&view.rail().body);
+        let rect = IRect::from_size(x, y, body.width(), body.height());
+        let work = win::work_area_of(rect).unwrap_or(self.work);
+        let scale = App::scale_at(rect);
+        let (seat, origin) = place::drag_panel((x, y), body, strip, work, scale);
+        if self.expanded {
+            self.drag_above = Some(strip.top > body.top);
+        }
         self.dock = seat.dock;
-
-        let scale = App::scale_at(self.rail_body_rect());
-        if (scale - self.scale).abs() > 0.001 {
-            // Onto a monitor with another scale: redraw at the new size.
+        self.anchor = (seat.x, seat.y);
+        self.origin = origin;
+        if (scale - self.scale).abs() > 0.001 || self.work != work {
+            self.work = work;
             self.scale = scale;
             self.rail_dirty = true;
         } else {
-            self.origin = (self.anchor.0 + offset.0, self.anchor.1 + offset.1);
-            self.rail.move_to(self.origin.0, self.origin.1);
+            self.rail.move_to(origin.0, origin.1);
         }
     }
 
-    /// The button came up after a drag: settle fully inside the monitor,
-    /// snap once more and remember the place.
     fn finish_drag(&mut self) {
-        let body = self.rail_body_size();
-        let work = self.work_area();
-        let (x, y) = place::keep_inside(self.anchor.0, self.anchor.1, body, work);
-        let seat = place::snap(x, y, body, work, self.scale);
-        self.anchor = (seat.x, seat.y);
-        self.dock = seat.dock;
-        self.scale = App::scale_at(self.rail_body_rect());
+        self.stored.ui.dock = Some(self.dock);
+        self.stored.ui.position = Some(burndeck_core::Position {
+            x: self.anchor.0,
+            y: self.anchor.1,
+        });
         self.rail_dirty = true;
         self.save_state();
+    }
+
+    pub(super) fn scroll_wheel(&mut self, m: &Msg, card: bool) {
+        if self.ghost || self.press.is_some() {
+            return;
+        }
+        self.wheel_delta += (m.wparam >> 16) as i16 as i32;
+        let steps = -(self.wheel_delta / 120) as isize;
+        self.wheel_delta %= 120;
+        if steps == 0 {
+            return;
+        }
+        if card || self.card_inside {
+            if let Some(l) = &self.card_layout {
+                let new = self
+                    .card_scroll
+                    .saturating_add_signed(steps)
+                    .min(l.max_scroll);
+                self.card_dirty |= self.card_scroll != new;
+                self.card_scroll = new;
+            }
+        } else if let Some(super::View::Panel(l)) = &self.view {
+            let new = l.scroll.saturating_add_signed(steps * 3).min(l.max_scroll);
+            self.rail_dirty |= l.scroll != new;
+            self.scroll = new;
+        } else if let Some(super::View::Rail(l)) = &self.view {
+            if l.overflow > 0 {
+                let step = l.cells.len().max(1) as isize;
+                let first = self
+                    .rail_first
+                    .saturating_add_signed(steps * step)
+                    .min(self.board.accounts.len().saturating_sub(l.cells.len()));
+                self.hide_card();
+                self.rail_first = first;
+                self.hover = Hit::None;
+                self.reseat();
+                self.rail_dirty = true;
+            }
+        }
     }
 
     fn click(&mut self, hit: Hit, header: bool) {
@@ -226,6 +269,8 @@ impl App {
             return;
         }
         self.expanded = false;
+        self.drag_above = None;
+        self.scroll = 0;
         // The layout under the mouse changes; the next mouse move says
         // what is hovered now.
         self.hover = Hit::None;
@@ -253,6 +298,12 @@ impl App {
             None => HoverHit::None,
         };
         match m.id {
+            msg::CLOSE => self.hide_card(),
+            msg::DESTROY => {
+                self.hide_card();
+                self.card.body_destroyed();
+            }
+            msg::MOUSEWHEEL => self.scroll_wheel(m, true),
             msg::MOUSEMOVE => {
                 if !self.card_inside {
                     self.card_inside = true;
@@ -277,7 +328,17 @@ impl App {
             msg::LBUTTONUP => {
                 let (x, y) = m.point();
                 match hit_at(self, x, y) {
-                    HoverHit::Refresh => self.refresh(),
+                    HoverHit::Refresh => {
+                        if self
+                            .card_for
+                            .and_then(|i| self.board.accounts.get(i))
+                            .is_some_and(|a| a.trust == burndeck_core::Trust::Manual)
+                        {
+                            self.open_config();
+                        } else if !self.refreshing {
+                            self.refresh();
+                        }
+                    }
                     HoverHit::Body | HoverHit::None => {}
                 }
             }

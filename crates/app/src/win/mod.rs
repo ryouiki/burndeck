@@ -32,6 +32,7 @@ pub use window::{
     client_to_screen, kill_timer, lparam_point, post_quit, release_capture, set_capture, set_timer,
     track_leave, window_styles, Handler, Host, MenuEntry, Msg, Reply,
 };
+pub(crate) use window::{ghost_hotkey, Attachments, GHOST_HOTKEY};
 
 pub use windows::Win32::Foundation::HWND;
 
@@ -50,6 +51,8 @@ pub mod msg {
     pub const DISPLAYCHANGE: u32 = 0x007E;
     pub const KEYDOWN: u32 = 0x0100;
     pub const TIMER: u32 = 0x0113;
+    pub const MOUSEWHEEL: u32 = 0x020A;
+    pub const HOTKEY: u32 = 0x0312;
     pub const MOUSEMOVE: u32 = 0x0200;
     pub const LBUTTONDOWN: u32 = 0x0201;
     pub const LBUTTONUP: u32 = 0x0202;

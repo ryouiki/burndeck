@@ -29,7 +29,7 @@ pub use selftest::self_test;
 
 use std::path::PathBuf;
 
-use burndeck_core::{Board, Dock, EpochSecs, LocalClock, Position, UiState};
+use burndeck_core::{Board, Dock, EpochSecs, LocalClock, Position};
 
 use crate::draw::TrayMark;
 use crate::geom::IRect;
@@ -77,7 +77,7 @@ const ID_QUIT: u32 = 5;
 
 pub const MENU_REFRESH: &str = "지금 새로고침";
 pub const MENU_CONFIG: &str = "설정 파일 열기";
-pub const MENU_GHOST: &str = "유령 모드";
+pub const MENU_GHOST: &str = "유령 모드 (Ctrl+Alt+B로 해제)";
 pub const MENU_AUTOSTART: &str = "Windows 시작 시 실행";
 pub const MENU_QUIT: &str = "종료";
 
@@ -127,10 +127,8 @@ pub struct Frame {
 struct Press {
     /// Where the button went down, in screen pixels.
     start: (i32, i32),
-    /// The anchor at that moment.
-    anchor: (i32, i32),
-    /// Surface origin minus anchor: kept while the window follows the mouse.
-    offset: (i32, i32),
+    /// Client coordinate of the grabbed pixel relative to the visible body.
+    grab: (i32, i32),
     hit: Hit,
     /// The press was on the rail strip itself (the panel's header).
     header: bool,
@@ -143,6 +141,18 @@ pub struct App {
     model: Shared,
     rail: Layer,
     card: Layer,
+    attachments: win::Attachments,
+    work: IRect,
+    scroll: usize,
+    card_scroll: usize,
+    rail_first: usize,
+    wheel_delta: i32,
+    /// Preserve the orientation when dragging an expanded panel.
+    drag_above: Option<bool>,
+    refreshing: bool,
+    retry_minutes: Option<i64>,
+    hotkey: bool,
+    stored: AppState,
 
     board: Board,
     config_problem: Option<&'static str>,
@@ -163,7 +173,6 @@ pub struct App {
     expanded: bool,
     pinned: bool,
     ghost: bool,
-    autostart: Option<bool>,
 
     hover: Hit,
     /// The mouse is over the rail's body.
@@ -185,6 +194,7 @@ pub struct App {
     fullscreen: bool,
     rail_dirty: bool,
     card_dirty: bool,
+    render_failed: bool,
 
     tray: Option<Tray>,
     tray_shown: Option<(TrayMark, String)>,
@@ -211,17 +221,23 @@ impl App {
     /// rail and start listening to `model`. The returned host owns
     /// everything; run its message loop.
     pub fn create(options: Options, model: Shared) -> Result<Host<App>, String> {
+        let host = Self::create_hidden(options, model)?;
+        host.with(App::start);
+        Ok(host)
+    }
+
+    fn create_hidden(options: Options, model: Shared) -> Result<Host<App>, String> {
         let gfx = Gfx::new().map_err(|e| format!("그래픽 초기화 실패: {e}"))?;
         let rail = Layer::create(&options.class, WINDOW_TITLE)
             .map_err(|e| format!("창을 만들 수 없습니다: {e}"))?;
         let card = Layer::create(&format!("{}.card", options.class), "")
             .map_err(|e| format!("창을 만들 수 없습니다: {e}"))?;
+        let rail_config = model.read(|m| m.config.rail.clone());
         let stored = options
             .state_path
             .as_deref()
-            .map(AppState::load)
+            .map(|path| AppState::restore(path, &rail_config))
             .unwrap_or_default();
-        let rail_config = model.read(|m| m.config.rail.clone());
         let settings = rail_config.overlaid(&stored.ui);
         let snapshot = model.snapshot(system_millis(), system_clock());
         let theme = options.theme.unwrap_or_else(system_theme);
@@ -246,7 +262,17 @@ impl App {
             expanded: false,
             pinned: stored.pinned.unwrap_or(false),
             ghost: settings.ghost,
-            autostart: stored.ui.autostart,
+            stored,
+            attachments: Default::default(),
+            hotkey: false,
+            work: IRect::new(0, 0, 1920, 1080),
+            scroll: 0,
+            card_scroll: 0,
+            rail_first: 0,
+            wheel_delta: 0,
+            drag_above: None,
+            refreshing: snapshot.refreshing,
+            retry_minutes: snapshot.retry_minutes,
             hover: Hit::None,
             inside: false,
             press: None,
@@ -261,6 +287,7 @@ impl App {
             fullscreen: false,
             rail_dirty: false,
             card_dirty: false,
+            render_failed: false,
             tray: None,
             tray_shown: None,
             frames: Vec::new(),
@@ -278,13 +305,19 @@ impl App {
         model.set_waker(move || {
             win::post(target, WM_MODEL, 0, 0);
         });
-        host.with(App::start);
+        host.with(|app| app.attachments = host.attachments());
         Ok(host)
     }
 
     fn start(&mut self) {
         let hwnd = self.rail.body();
+        if self.options.state_path.as_ref().is_some_and(|p| p.exists())
+            && self.config_problem.is_none()
+        {
+            self.save_state();
+        }
         self.rail.set_click_through(self.ghost);
+        self.sync_hotkey();
         self.expanded = self.pinned && !self.ghost;
         if self.options.tray {
             self.tray = Some(Tray::new(hwnd, WM_TRAY));
@@ -305,13 +338,22 @@ impl App {
 
     /// Size of the collapsed rail's body at the current scale.
     fn rail_body_size(&self) -> (i32, i32) {
-        let body = layout::rail(&self.board, self.scale).body;
+        let body = self.strip_layout().body;
         (body.w.round() as i32, body.h.round() as i32)
     }
 
     fn rail_body_rect(&self) -> IRect {
         let (w, h) = self.rail_body_size();
         IRect::from_size(self.anchor.0, self.anchor.1, w, h)
+    }
+
+    fn strip_layout(&self) -> layout::RailLayout {
+        layout::rail_in(
+            &self.board,
+            self.scale,
+            layout::Limits::work(self.work),
+            self.rail_first,
+        )
     }
 
     /// Work area of the monitor the rail is on.
@@ -327,10 +369,12 @@ impl App {
 
     fn place_initially(&mut self, position: Option<Position>) {
         let primary = win::primary_work_area().unwrap_or(IRect::new(0, 0, 1920, 1080));
+        self.work = primary;
         match position {
             Some(p) => {
                 self.scale = App::scale_at(IRect::from_size(p.x, p.y, 1, 1));
                 self.anchor = (p.x, p.y);
+                self.work = win::work_area_of(IRect::from_size(p.x, p.y, 1, 1)).unwrap_or(primary);
                 self.reseat();
             }
             None => {
@@ -354,7 +398,7 @@ impl App {
             self.anchor.0,
             self.anchor.1,
             body,
-            self.work_area(),
+            self.work,
             self.scale,
         );
         let moved = (seat.x, seat.y) != self.anchor;
@@ -368,7 +412,16 @@ impl App {
     fn sync(&mut self) {
         let scale = App::scale_at(self.rail_body_rect());
         let theme = self.options.theme.unwrap_or_else(system_theme);
-        let mut changed = false;
+        let work = self.work_area();
+        self.sync_layout(work, scale, theme);
+        if self.focused && win::foreground_window() != Some(self.rail.body()) {
+            self.deactivated();
+        }
+    }
+
+    fn sync_layout(&mut self, work: IRect, scale: f32, theme: ThemeKind) {
+        let mut changed = work != self.work;
+        self.work = work;
         if (scale - self.scale).abs() > 0.001 {
             self.scale = scale;
             changed = true;
@@ -381,11 +434,9 @@ impl App {
             changed = true;
         }
         if changed {
-            self.hide_card();
+            self.drag_above = None;
+            self.card_dirty = self.card_for.is_some();
             self.rail_dirty = true;
-        }
-        if self.focused && win::foreground_window() != Some(self.rail.body()) {
-            self.deactivated();
         }
     }
 
@@ -402,43 +453,55 @@ impl App {
         }
         let rail = self.model.read(|m| m.config.rail.clone());
         if self.rail_config != rail {
+            self.stored.reconcile(&self.rail_config, &rail);
+            let placement_changed =
+                self.rail_config.position != rail.position || self.rail_config.dock != rail.dock;
             self.rail_config = rail;
-            let stored = self
-                .options
-                .state_path
-                .as_deref()
-                .map(AppState::load)
-                .unwrap_or_default();
-            let settings = self.rail_config.overlaid(&stored.ui);
-            self.dock = settings.dock;
-            self.place_initially(settings.position);
+            self.save_state();
+            let settings = self.rail_config.overlaid(&self.stored.ui);
+            if placement_changed {
+                self.dock = settings.dock;
+                self.place_initially(settings.position);
+                self.drag_above = None;
+                self.rail_dirty = true;
+                self.card_dirty = self.card_for.is_some();
+            }
             self.apply_ghost(settings.ghost);
-            self.rail_dirty = true;
         }
-        let mut board = snapshot.board;
-        // The build time alone is not a change.
-        let built = std::mem::replace(&mut board.generated_at, self.board.generated_at);
-        let changed = board != self.board
-            || snapshot.clock != self.clock
-            || snapshot.next_poll != self.next_poll;
-        board.generated_at = built;
+        let board = snapshot.board;
         let resized = board.accounts.len() != self.board.accounts.len();
+        let changed = self.render_failed
+            || self.refreshing != snapshot.refreshing
+            || if self.expanded {
+                self.retry_minutes != snapshot.retry_minutes
+                    || self.next_poll != snapshot.next_poll
+                    || self.clock != snapshot.clock
+                    || board != self.board
+            } else {
+                let scale = self.view.as_ref().map_or(self.scale, |v| v.rail().scale);
+                !crate::draw::model::same_rail(&self.board, &board, scale)
+            };
+        let card_changed = self.card_for.is_some_and(|i| {
+            board.accounts.get(i) != self.board.accounts.get(i)
+                || self.clock != snapshot.clock
+                || self.refreshing != snapshot.refreshing
+                || self.retry_minutes != snapshot.retry_minutes
+        });
+        self.refreshing = snapshot.refreshing;
+        self.retry_minutes = snapshot.retry_minutes;
         self.board = board;
         self.clock = snapshot.clock;
         self.next_poll = snapshot.next_poll;
-        if !changed {
-            return;
-        }
-        if resized
-            || self
-                .card_for
-                .is_some_and(|i| i >= self.board.accounts.len())
-        {
+        if resized {
+            self.rail_first = 0;
+            self.scroll = 0;
             self.hide_card();
         }
-        self.reseat();
-        self.rail_dirty = true;
-        self.card_dirty = self.card_for.is_some();
+        if changed {
+            self.reseat();
+            self.rail_dirty = true;
+        }
+        self.card_dirty |= self.card_for.is_some() && (changed || card_changed);
         self.update_tray(false);
     }
 
@@ -550,7 +613,19 @@ impl App {
 
     pub(crate) fn set_ghost(&mut self, on: bool) {
         self.apply_ghost(on);
+        self.stored.ui.ghost = Some(on);
         self.save_state();
+    }
+
+    fn sync_hotkey(&mut self) {
+        if self.hotkey == self.ghost {
+            return;
+        }
+        if win::ghost_hotkey(self.rail.body(), self.ghost) {
+            self.hotkey = self.ghost;
+        } else if self.ghost {
+            self.log_failure("Ctrl+Alt+B unavailable; use the tray menu to leave ghost mode");
+        }
     }
 
     fn apply_ghost(&mut self, on: bool) {
@@ -558,6 +633,7 @@ impl App {
             return;
         }
         self.ghost = on;
+        self.sync_hotkey();
         if on {
             self.hide_card();
             self.cancel_press();
@@ -573,6 +649,7 @@ impl App {
 
     pub(crate) fn toggle_pin(&mut self) {
         self.pinned = !self.pinned;
+        self.stored.pinned = Some(self.pinned);
         self.rail_dirty = true;
         self.save_state();
     }
@@ -588,10 +665,7 @@ impl App {
             (true, None) => false,
             (false, _) => win::set_autostart(AUTOSTART_NAME, None),
         };
-        if done {
-            self.autostart = Some(enable);
-            self.save_state();
-        } else {
+        if !done {
             win::debug_log("the autostart setting could not be changed");
         }
     }
@@ -600,19 +674,7 @@ impl App {
         let Some(path) = self.options.state_path.as_deref() else {
             return;
         };
-        let state = AppState {
-            ui: UiState {
-                dock: Some(self.dock),
-                position: Some(Position {
-                    x: self.anchor.0,
-                    y: self.anchor.1,
-                }),
-                ghost: Some(self.ghost),
-                autostart: self.autostart,
-            },
-            pinned: Some(self.pinned),
-        };
-        if let Err(e) = state.save(path) {
+        if let Err(e) = self.stored.persist(path, &self.rail_config) {
             win::debug_log(&format!("the window state could not be saved: {e}"));
         }
     }
@@ -624,6 +686,10 @@ impl App {
             return;
         }
         self.quitting = true;
+        if self.hotkey {
+            win::ghost_hotkey(self.rail.body(), false);
+            self.hotkey = false;
+        }
         let hwnd = self.rail.body();
         for timer in [TIMER_MINUTE, TIMER_CARD_SHOW, TIMER_CARD_HIDE] {
             win::kill_timer(hwnd, timer);
@@ -665,6 +731,8 @@ impl App {
                 self.rail_mouse_move(x, y);
             }
             msg::MOUSELEAVE => self.rail_mouse_leave(),
+            msg::MOUSEWHEEL => self.scroll_wheel(m, false),
+            msg::HOTKEY if m.wparam == win::GHOST_HOTKEY && self.ghost => self.set_ghost(false),
             msg::LBUTTONDOWN => {
                 let (x, y) = m.point();
                 self.rail_button_down(x, y);
@@ -707,6 +775,10 @@ impl App {
                 }
             }
             msg::CLOSE => self.quit(),
+            msg::DESTROY => {
+                self.quit();
+                self.rail.body_destroyed();
+            }
             msg::ENDSESSION => {
                 // Signing out: no message loop will run after this.
                 if m.wparam != 0 {
@@ -809,7 +881,7 @@ impl App {
         let rail = view.rail();
         Some((
             (rail.body.x + (rail.capsule.x - rail.body.x) / 2.0 - body.x).round() as i32,
-            (rail.body.cy() - body.y).round() as i32,
+            (rail.capsule.cy() - body.y).round() as i32,
         ))
     }
 }
