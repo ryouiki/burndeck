@@ -7,11 +7,143 @@ use crate::{
     win::Host,
 };
 use burndeck_core::{Detected, RailDensity, SourcePref};
-use state::{merge, Field};
+use state::{merge, Field, Health, StatusTone};
 use windows::{
     core::w,
     Win32::UI::WindowsAndMessaging::{IsWindow, SetWindowTextW, WS_CLIPCHILDREN, WS_EX_LAYERED},
 };
+
+#[test]
+fn account_and_doctor_follow_live_sign_in_and_recovery() {
+    use burndeck_collect::detect::{DoctorReport, LoginReport, ProviderReport};
+    let ctx = Ctx::new(0, "", "", |_| None);
+    let provider = Provider::Gemini;
+    let mut board = crate::demo::board(Variant::Mockup);
+    let mut s = State::new(
+        Config {
+            accounts: vec![AccountConfig::new("gemini", provider, "Gemini", "G")],
+            ..Default::default()
+        },
+        &ctx,
+        true,
+    );
+    let index = board
+        .accounts
+        .iter()
+        .position(|v| v.id == "gemini")
+        .unwrap();
+    board.accounts[index].trust = Trust::SignIn;
+    assert_eq!(s.doctor_status(provider, &board).tone, StatusTone::Good);
+    s.report = Some(DoctorReport {
+        generated_at: 0,
+        providers: vec![ProviderReport {
+            provider,
+            exe_path: Some("agy.exe".into()),
+            exe_via: None,
+            version: None,
+            notes: vec![],
+            logins: vec![LoginReport {
+                config_dir: None,
+                present: true,
+                token_expires_at: None,
+                token_expired: None,
+                plan: None,
+                notes: vec![],
+            }],
+        }],
+    });
+    s.check_all(&ctx);
+    let health = s.health[0];
+    assert!(health.cli && health.logged);
+    for trust in [Trust::SignIn, Trust::Live, Trust::Unknown] {
+        board.accounts[index].trust = trust;
+        let live = s.live_account(0, &board).map(|v| v.trust);
+        let doctor = s.doctor_status(provider, &board);
+        let (tone, summary, badge, note) = if trust == Trust::SignIn {
+            (
+                StatusTone::Error,
+                "로그인 필요 · 최근 조회 실패",
+                "재로그인 필요",
+                "로컬 자격은 있으나 최근 조회에서 로그인 필요 응답",
+            )
+        } else {
+            (
+                StatusTone::Good,
+                "로그인 확인됨",
+                "로그인 1개",
+                "저장된 로그인 확인됨",
+            )
+        };
+        assert_eq!(health.tone(s.account(0), live), tone);
+        assert_eq!(health.summary(s.account(0), live), summary);
+        assert_eq!(doctor.tone, tone);
+        assert_eq!(doctor.badge, badge);
+        assert_eq!(doctor.note, note);
+    }
+    board.accounts[index].trust = Trust::SignIn;
+    s.report.as_mut().unwrap().providers[0].logins[0].present = false;
+    assert_eq!(s.doctor_status(provider, &board).badge, "로그인 0개");
+}
+
+#[test]
+fn only_matching_drafts_inherit_poll_results() {
+    let ctx = Ctx::new(0, "", "", |_| None);
+    let board = crate::demo::board(Variant::SignIn);
+    let mut s = State::new(crate::demo::inputs(Variant::SignIn).0, &ctx, true);
+    let i = s
+        .saved
+        .accounts
+        .iter()
+        .position(|a| a.id == "codex")
+        .unwrap();
+    s.select(i, &ctx);
+    s.edit(Field::Initial, "X".into(), &ctx);
+    assert_eq!(s.live_account(i, &board).unwrap().trust, Trust::SignIn);
+    for field in [Field::Dir, Field::Exe, Field::Id] {
+        s.select(i, &ctx);
+        s.edit(field, "changed".into(), &ctx);
+        assert!(s.live_account(i, &board).is_none());
+    }
+    s.select(i, &ctx);
+    s.draft.as_mut().unwrap().account.manual = true;
+    assert!(s.live_account(i, &board).is_none());
+    s.select(i, &ctx);
+    s.provider(Provider::Claude, &ctx);
+    assert!(s.live_account(i, &board).is_none());
+    s.add(&ctx);
+    s.edit(Field::Id, "codex".into(), &ctx);
+    assert!(s.live_account(s.selected, &board).is_none());
+    assert_eq!(s.live_account(i, &board).unwrap().trust, Trust::SignIn);
+}
+
+#[test]
+fn claude_health_prioritizes_login_errors_over_hook_warnings() {
+    let mut a = AccountConfig::new("a", Provider::Claude, "Claude", "A");
+    let mut health = Health {
+        cli: true,
+        logged: true,
+        ..Default::default()
+    };
+    assert_eq!(health.tone(&a, None), StatusTone::Warn);
+    assert_eq!(health.summary(&a, None), "로그인 확인됨 · 상태줄 미연결");
+    health.expired = true;
+    health.hook = true;
+    assert_eq!(health.tone(&a, None), StatusTone::Warn);
+    assert_eq!(
+        health.summary(&a, None),
+        "로그인 만료 확인 필요 · 상태줄 연결됨"
+    );
+    let live = Some(Trust::SignIn);
+    assert_eq!(health.tone(&a, live), StatusTone::Error);
+    assert_eq!(health.summary(&a, live), "로그인 필요 · 최근 조회 실패");
+    health.logged = false;
+    assert_eq!(health.summary(&a, live), "로그인 필요");
+    health.cli = false;
+    assert_eq!(health.summary(&a, live), "CLI 없음");
+    a.manual = true;
+    assert_eq!(health.summary(&a, live), "수동 표시");
+    assert_eq!(health.tone(&a, live), StatusTone::Muted);
+}
 
 #[test]
 fn draft_validation_and_scan_preserve_aliases() {
@@ -119,6 +251,19 @@ fn real_edit_notifies_host_and_closing_releases_all_windows() {
     click(Action::Density(1));
     click(Action::Theme(2));
     assert_eq!(shared.read(|m| m.config.rail.density), RailDensity::Slim);
+    click(Action::Capsule);
+    assert!(!shared.read(|m| m.config.rail.show_capsule));
+    assert_eq!(shared.read(|m| m.config.rail.density), RailDensity::Slim);
+    click(Action::Capsule);
+    assert!(shared.read(|m| m.config.rail.show_capsule));
+    click(Action::Density(2));
+    assert_eq!(shared.read(|m| m.config.rail.density), RailDensity::Capsule);
+    click(Action::Capsule);
+    assert_eq!(
+        shared.read(|m| m.config.rail.density),
+        RailDensity::Standard
+    );
+    assert!(!shared.read(|m| m.config.rail.show_capsule));
     assert_ne!(
         shared.read(|m| m.config.account("gemini-ent").unwrap().label.clone()),
         "테스트 이름"
@@ -170,6 +315,17 @@ fn offscreen_layout_keeps_controls_separate_and_gemini_official_only() {
             surface
                 .draw(&gfx, |canvas| {
                     let controls = paint::paint(canvas, &scene, &s, &s.saved.rail, 1.25, true);
+                    if tab == Tab::Display {
+                        for (action, title) in [
+                            (Action::Capsule, "지금 추천 캡슐 표시"),
+                            (Action::Rank, "순위 배지 표시 (1·2·3)"),
+                        ] {
+                            let (rect, _) =
+                                controls.hits.iter().find(|(_, a)| *a == action).unwrap();
+                            let style = gfx::TextStyle::new(13., 600, scene.palette.fg);
+                            assert!(canvas.measure(title, &style) <= rect.w - 40.);
+                        }
+                    }
                     let mut rects: Vec<_> = controls.hits.iter().map(|&(r, _)| r).collect();
                     rects.extend(controls.inputs.iter().flatten().map(|&(r, _)| r));
                     for (i, r) in rects.iter().enumerate() {

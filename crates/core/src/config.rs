@@ -45,6 +45,7 @@ caption = "reset" # reset | percent | hidden · 링 아래 리셋 시간, 비율
 metric = "auto" # auto | remaining | used · 자동은 추천에 잔여량, 상세에 사용량 표시
 theme = "system" # system | dark | light · 화면 테마
 idle_opacity = 88 # 대기 중 불투명도(60~100)
+show_capsule = true # 지금 추천 캡슐 표시
 show_rank_badges = true # 링에 순위 표시
 hide_in_fullscreen = true # 전체 화면 앱 사용 중 숨김
 vertical_on_side = true # 좌우에 붙이면 세로 배치
@@ -144,6 +145,7 @@ pub const CONFIG_HELP: &str = r#"# burndeck 설정 (이 PC 전용). 저장하면
 #   metric               auto | remaining | used · 자동은 추천에 잔여량, 상세에 사용량 표시 (기본 "auto")
 #   theme                system | dark | light · 화면 테마 (기본 "system")
 #   idle_opacity         대기 중 불투명도(60~100) (기본 88)
+#   show_capsule         지금 추천 캡슐 표시 (기본 true, 캡슐만 모드 또는 계정이 없으면 항상 표시)
 #   show_rank_badges     링에 순위 표시 (기본 true)
 #   hide_in_fullscreen   전체 화면 앱 사용 중 숨김 (기본 true)
 #   vertical_on_side     좌우에 붙이면 세로 배치 (기본 true)
@@ -366,6 +368,8 @@ pub struct Rail {
     )]
     pub idle_opacity: u8,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_capsule: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub show_rank_badges: bool,
     #[serde(default = "default_true", skip_serializing_if = "is_true")]
     pub hide_in_fullscreen: bool,
@@ -397,6 +401,7 @@ impl Default for Rail {
             metric: MetricDisplay::default(),
             theme: ThemePref::default(),
             idle_opacity: default_opacity(),
+            show_capsule: default_true(),
             show_rank_badges: default_true(),
             hide_in_fullscreen: default_true(),
             vertical_on_side: default_true(),
@@ -1586,6 +1591,30 @@ mod tests {
             Config::load_lenient(Path::new("no-such-dir/no-such-config.toml")),
             Err(ConfigError::NotFound)
         ));
+    }
+
+    #[test]
+    fn capsule_visibility_defaults_to_shown_and_survives_preserving_saves() {
+        let mut config = Config::from_toml("[rail]\n").unwrap();
+        assert!(config.rail.show_capsule && Rail::default().show_capsule);
+        assert!(!config.to_toml().unwrap().contains("show_capsule"));
+        let dir = std::env::temp_dir().join(format!("burndeck-capsule-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, "[rail]\n# keep\nfuture = 1\nshow_capsule = true\n").unwrap();
+        for shown in [false, true] {
+            config.rail.show_capsule = shown;
+            assert_eq!(
+                Config::from_toml(&config.to_toml().unwrap()).unwrap(),
+                config
+            );
+            config.save_preserving(&path).unwrap();
+            assert_eq!(Config::load(&path).unwrap(), config);
+            assert!(std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("# keep\nfuture = 1"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

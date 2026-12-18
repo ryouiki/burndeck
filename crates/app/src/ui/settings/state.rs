@@ -3,7 +3,7 @@ use crate::{cli::setup, demo, geom::Rect};
 use burndeck_collect::{claude, codex, detect, exe, grok, path_key, Ctx};
 use burndeck_core::{
     config::{id_problem, MAX_POLL_MINUTES},
-    AccountConfig, AccountView, Config, Detected, Provider, SourcePref,
+    AccountConfig, AccountView, Board, Config, Detected, Provider, SourcePref, Trust,
 };
 
 pub const ROWS: usize = 8;
@@ -40,6 +40,7 @@ pub enum Action {
     Vertical,
     Metric(usize),
     Caption(usize),
+    Capsule,
     Rank,
     Theme(usize),
     Opacity(u8),
@@ -170,6 +171,22 @@ fn suggest(config: &Config, provider: Provider, ctx: &Ctx) -> AccountConfig {
     unreachable!()
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum StatusTone {
+    Good,
+    Warn,
+    Error,
+    Muted,
+}
+
+pub struct DoctorStatus<'a> {
+    pub cli: bool,
+    pub version: &'a str,
+    pub tone: StatusTone,
+    pub badge: String,
+    pub note: &'a str,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Health {
     pub logged: bool,
@@ -223,17 +240,28 @@ impl Health {
             hook: setup::statusline_connected(a, ctx),
         }
     }
-    pub fn good(self, a: &AccountConfig) -> bool {
-        self.logged && !self.expired && self.cli && (a.provider != Provider::Claude || self.hook)
+    pub fn tone(self, a: &AccountConfig, live: Option<Trust>) -> StatusTone {
+        if a.manual {
+            StatusTone::Muted
+        } else if !self.cli || !self.logged || live == Some(Trust::SignIn) {
+            StatusTone::Error
+        } else if self.expired || (a.provider == Provider::Claude && !self.hook) {
+            StatusTone::Warn
+        } else {
+            StatusTone::Good
+        }
     }
-    pub fn summary(self, a: &AccountConfig) -> String {
-        let mut msg = if a.manual {
-            "수동 표시"
+    pub fn summary(self, a: &AccountConfig, live: Option<Trust>) -> String {
+        if a.manual {
+            return "수동 표시".into();
         } else if !self.cli {
-            "CLI 없음"
+            return "CLI 없음".into();
         } else if !self.logged {
-            "로그인 필요"
-        } else if self.expired {
+            return "로그인 필요".into();
+        } else if live == Some(Trust::SignIn) {
+            return "로그인 필요 · 최근 조회 실패".into();
+        }
+        let mut msg = if self.expired {
             "로그인 만료 확인 필요"
         } else {
             "로그인 확인됨"
@@ -348,6 +376,80 @@ impl State {
             &self.draft.as_ref().unwrap().account
         } else {
             &self.saved.accounts[i]
+        }
+    }
+    pub fn live_account<'a>(&self, i: usize, board: &'a Board) -> Option<&'a AccountView> {
+        let saved = self.saved.accounts.get(i)?;
+        if i == self.selected {
+            let draft = &self.draft.as_ref()?.account;
+            if draft.id != saved.id
+                || draft.provider != saved.provider
+                || draft.config_dir != saved.config_dir
+                || draft.exe != saved.exe
+                || draft.manual != saved.manual
+            {
+                return None;
+            }
+        }
+        board.account(&saved.id)
+    }
+    pub fn doctor_status(&self, provider: Provider, board: &Board) -> DoctorStatus<'_> {
+        let report = self.report.as_ref().and_then(|v| v.provider(provider));
+        let cli = report.is_none_or(|v| v.exe_found());
+        let count = report.map_or_else(
+            || {
+                self.saved
+                    .accounts
+                    .iter()
+                    .filter(|a| a.provider == provider && !a.manual)
+                    .count()
+            },
+            |v| v.logins.iter().filter(|l| l.present).count(),
+        );
+        let expired =
+            report.is_some_and(|v| v.logins.iter().any(|l| l.token_expired == Some(true)));
+        let version = report.and_then(|v| v.version.as_deref()).unwrap_or("");
+        let sign_in = self.report.is_some()
+            && count > 0
+            && board
+                .accounts
+                .iter()
+                .any(|a| a.provider == provider && a.trust == Trust::SignIn);
+        let note = if sign_in {
+            "로컬 자격은 있으나 최근 조회에서 로그인 필요 응답"
+        } else if expired {
+            "만료된 로그인이 있습니다 · CLI 로그인을 확인하세요"
+        } else if let Some(v) = report {
+            v.notes
+                .first()
+                .or_else(|| {
+                    v.logins
+                        .iter()
+                        .filter(|l| l.present || count == 0)
+                        .find_map(|l| l.notes.first())
+                })
+                .map_or("저장된 로그인 확인됨", String::as_str)
+        } else {
+            "데모 진단 · 실제 로그인 파일을 읽지 않습니다"
+        };
+        let tone = if sign_in {
+            StatusTone::Error
+        } else if cli && count > 0 && !expired {
+            StatusTone::Good
+        } else {
+            StatusTone::Warn
+        };
+        let badge = if sign_in {
+            "재로그인 필요".into()
+        } else {
+            format!("로그인 {count}개")
+        };
+        DoctorStatus {
+            cli,
+            version,
+            tone,
+            badge,
+            note,
         }
     }
     pub fn check_all(&mut self, ctx: &Ctx) {

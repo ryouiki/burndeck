@@ -290,6 +290,7 @@ pub(crate) fn render(
         caption: prefs.caption,
         metric: prefs.metric,
         idle_opacity: prefs.idle_opacity,
+        show_capsule: prefs.show_capsule,
         show_rank_badges: prefs.show_rank_badges,
         dock: prefs.side.unwrap_or_default(),
         ..Default::default()

@@ -30,7 +30,7 @@ crates/
   - 리셋 시 예상 사용 `P = min(1, u + b·h)`, 예상 낭비 `W = 1 - P`
   - 상태 밴드: `d < -5%p` 남는 중, `-5..+10%p` 페이스 맞음, `> +10%p` 과속, `u ≥ 100%` 완소
 - **순위**: `S = W(%p) / max(h, 6) × avail × conf`. short 창이 95% 이상이면 `avail = 0`, `conf`는 live 1.0 / stale 0.6 / 그 외 0. 장기 한도의 리셋 시각을 아는 양수 후보를 먼저 추천한다. 장기 한도를 소진하면 단기 잠금 해제 대신 완소로 표시한다. 상위 3개에 1·2·3 배지, 1위가 "지금" 캡슐
-- **설정**: 기기별 `%APPDATA%\burndeck\config.toml`. 계정 목록, 계정별 `source`(`official` 기본 / `unofficial` / `official-then-unofficial`), 폴링 간격, 도킹 위치 및 표시 옵션(`density`, `caption`, `metric`, `theme`, `idle_opacity`, `show_rank_badges`, `hide_in_fullscreen`, `vertical_on_side`). 설정 창에서 저장할 때는 주석과 미지 키·계정별 확장 필드를 보존하며 최초 수정 전 `config.toml.bak`을 남긴다
+- **설정**: 기기별 `%APPDATA%\burndeck\config.toml`. 계정 목록, 계정별 `source`(`official` 기본 / `unofficial` / `official-then-unofficial`), 폴링 간격, 도킹 위치 및 표시 옵션(`density`, `caption`, `metric`, `theme`, `idle_opacity`, `show_capsule`, `show_rank_badges`, `hide_in_fullscreen`, `vertical_on_side`). 설정 창에서 저장할 때는 주석과 미지 키·계정별 확장 필드를 보존하며 최초 수정 전 `config.toml.bak`을 남긴다
 - **저장**: `%LOCALAPPDATA%\burndeck\` 아래 계정별 최신 상태와 8일 이력(JSONL). 이력에는 로컬 별칭과 공급자·폴더·실행 경로의 해시, 시각, 사용률, 리셋 시각만 저장
 - **문구**: 한국어 표시 문자열 생성(남은 시간, 캡션, 예측 문장)
 

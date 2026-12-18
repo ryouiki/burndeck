@@ -222,6 +222,7 @@ impl Settings {
         let mut next = self.state.saved.clone();
         let rail = &mut next.rail;
         let previous = self.effective(app);
+        let exit_capsule_only = action == Capsule && previous.density == RailDensity::Capsule;
         match action {
             Density(i) => rail.density = RailDensity::ALL[i],
             Dock(i) => {
@@ -235,6 +236,11 @@ impl Settings {
             Vertical => rail.vertical_on_side = !rail.vertical_on_side,
             Metric(i) => rail.metric = MetricDisplay::ALL[i],
             Caption(i) => rail.caption = RailCaption::ALL[i],
+            Capsule if exit_capsule_only => {
+                rail.show_capsule = false;
+                rail.density = RailDensity::Standard;
+            }
+            Capsule => rail.show_capsule = !rail.show_capsule,
             Rank => rail.show_rank_badges = !rail.show_rank_badges,
             Theme(i) => rail.theme = ThemePref::ALL[i],
             Opacity(value) => rail.idle_opacity = value,
@@ -254,7 +260,7 @@ impl Settings {
         // A choice can equal the TOML default but supersede a sparse ui.json
         // override. Reconcile those explicit choices even without a TOML diff.
         match action {
-            Density(_) => {
+            _ if matches!(action, Density(_)) || exit_capsule_only => {
                 app.stored.ui.density = None;
                 app.reset_strip();
                 app.reseat();

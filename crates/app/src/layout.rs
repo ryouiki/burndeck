@@ -20,6 +20,7 @@ pub struct DisplayPrefs {
     pub caption: RailCaption,
     pub metric: MetricDisplay,
     pub idle_opacity: u8,
+    pub show_capsule: bool,
     pub show_rank_badges: bool,
     /// The edge occupied by a vertical strip, otherwise None.
     pub side: Option<Dock>,
@@ -32,6 +33,7 @@ impl From<&Rail> for DisplayPrefs {
             caption: rail.caption,
             metric: rail.metric,
             idle_opacity: rail.idle_opacity,
+            show_capsule: rail.show_capsule,
             show_rank_badges: rail.show_rank_badges,
             side: (rail.vertical_on_side && matches!(rail.dock, Dock::Left | Dock::Right))
                 .then_some(rail.dock),
@@ -46,6 +48,10 @@ impl Default for DisplayPrefs {
 }
 
 impl DisplayPrefs {
+    pub fn shows_capsule(self, has_accounts: bool) -> bool {
+        self.show_capsule || self.density == RailDensity::Capsule || !has_accounts
+    }
+
     pub fn idle_alpha(self) -> f32 {
         self.idle_opacity as f32 / 100.0
     }
@@ -296,57 +302,74 @@ pub fn rail_with(
     let origin_x = px.r(SHADOW_MARGIN_X);
     let origin_y = px.r(SHADOW_MARGIN_TOP);
     let height = px.r(if compact { 40.0 } else { RAIL_H });
-    let cap_h = px.r(if compact { 32.0 } else { CAPSULE_H });
+    let pad = px.r(RAIL_PAD);
+    let row_w = px.r(if compact { 136.0 } else { CAPSULE_W });
+    let show_capsule = prefs.shows_capsule(!board.accounts.is_empty());
+    let (capsule, capsule_legend, capsule_chip, capsule_title, capsule_sub) = if show_capsule {
+        let cap_h = px.r(if compact { 32.0 } else { CAPSULE_H });
 
-    let capsule = Rect::new(
-        origin_x + px.r(RAIL_PAD),
-        origin_y
-            + if compact {
-                px.r(6.)
-            } else {
-                ((height - cap_h) / 2.0).round()
-            },
-        px.r(if compact { 136.0 } else { CAPSULE_W }),
-        cap_h,
-    );
-    // Reserve a full line even when the legend expands over the title
-    // during refresh or when the wheel exposes overflow accounts.
-    let capsule_legend = Rect::new(
-        capsule.x + px.r(11.0),
-        capsule.y - px.r(6.0),
-        capsule.w - 2.0 * px.r(11.0),
-        px.r(if compact { 11.0 } else { 12.0 }),
-    );
-    let content_top = capsule_legend.bottom() + px.r(1.);
-    let chip = px.r(if compact { 20. } else { 22. });
-    let capsule_chip = Rect::new(
-        capsule.x + px.r(9.0),
-        (capsule.y + ((capsule.h - chip) / 2.0).round()).max(content_top),
-        chip,
-        chip,
-    );
-    let text_x = capsule_chip.right() + px.r(7.0);
-    let text_w = capsule.right() - px.r(9.0) - text_x;
-    let capsule_title = Rect::new(
-        text_x,
-        content_top,
-        text_w,
-        px.r(if compact { 13.0 } else { 17.0 }),
-    );
-    let capsule_sub = Rect::new(
-        text_x,
-        capsule_title.bottom(),
-        text_w,
-        px.r(if compact { 11.0 } else { 13.0 }),
-    );
+        let capsule = Rect::new(
+            origin_x + pad,
+            origin_y
+                + if compact {
+                    px.r(6.)
+                } else {
+                    ((height - cap_h) / 2.0).round()
+                },
+            row_w,
+            cap_h,
+        );
+        // Reserve a full line even when the legend expands over the title
+        // during refresh or when the wheel exposes overflow accounts.
+        let capsule_legend = Rect::new(
+            capsule.x + px.r(11.0),
+            capsule.y - px.r(6.0),
+            capsule.w - 2.0 * px.r(11.0),
+            px.r(if compact { 11.0 } else { 12.0 }),
+        );
+        let content_top = capsule_legend.bottom() + px.r(1.);
+        let chip = px.r(if compact { 20. } else { 22. });
+        let capsule_chip = Rect::new(
+            capsule.x + px.r(9.0),
+            (capsule.y + ((capsule.h - chip) / 2.0).round()).max(content_top),
+            chip,
+            chip,
+        );
+        let text_x = capsule_chip.right() + px.r(7.0);
+        let text_w = capsule.right() - px.r(9.0) - text_x;
+        let capsule_title = Rect::new(
+            text_x,
+            content_top,
+            text_w,
+            px.r(if compact { 13.0 } else { 17.0 }),
+        );
+        let capsule_sub = Rect::new(
+            text_x,
+            capsule_title.bottom(),
+            text_w,
+            px.r(if compact { 11.0 } else { 13.0 }),
+        );
+        (
+            capsule,
+            capsule_legend,
+            capsule_chip,
+            capsule_title,
+            capsule_sub,
+        )
+    } else {
+        Default::default()
+    };
     let cell_w = px.r(if compact { 38.0 } else { CELL_W });
     let ring = px.r(if compact { 28.0 } else { RING_BOX });
     let unit = ring / RING_BOX;
     let badge = BADGE * unit;
-    let pad = px.r(RAIL_PAD);
-    let mut x = capsule.right() + px.r(CAPSULE_GAP);
+    let mut x = if show_capsule {
+        capsule.right() + px.r(CAPSULE_GAP)
+    } else {
+        origin_x + pad
+    };
     let mut y = origin_y;
-    let mut right = capsule.right();
+    let mut right = origin_x + pad + if vertical || show_capsule { row_w } else { 0.0 };
     // Reserve room for the queue, footer and at least one table row.
     let max_rows = ((limits.height - px.r(PANEL_MIN_EXTENSION)) / height)
         .floor()
@@ -365,16 +388,21 @@ pub fn rail_with(
             0.0
         };
         if vertical {
-            if y + 2.0 * height + gap > origin_y + limits.height {
+            let advance = if show_capsule || !cells.is_empty() {
+                height
+            } else {
+                0.0
+            };
+            if y + advance + height + gap > origin_y + limits.height {
                 break;
             }
             x = origin_x + pad;
-            y += height;
+            y += advance;
             if gap > 0.0 {
                 separators.push(Rect::new(
                     x,
                     y + ((gap - px.line()) / 2.0).floor(),
-                    capsule.w,
+                    row_w,
                     px.line(),
                 ));
                 y += gap;
@@ -403,7 +431,7 @@ pub fn rail_with(
         let ring_rect = Rect::new(x + px.r(2.0), y + ring_y, ring, ring);
         cells.push(CellLayout {
             index,
-            cell: Rect::new(x, y, if vertical { capsule.w } else { cell_w }, height),
+            cell: Rect::new(x, y, if vertical { row_w } else { cell_w }, height),
             ring: ring_rect,
             caption: if prefs.captions() {
                 Rect::new(x, y + px.r(42.0), cell_w, px.r(13.0))
@@ -1207,6 +1235,163 @@ mod tests {
         let panel = panel_in(&b, capsule, Limits::SURFACE, 0);
         assert!(panel.table_rows.len() >= b.accounts.len());
         assert!(panel.body.w >= PANEL_MIN_W);
+    }
+
+    #[test]
+    fn rings_only_strip_keeps_padding_hits_and_panel_anchors() {
+        for density in [RailDensity::Standard, RailDensity::Slim] {
+            for side in [None, Some(Dock::Left), Some(Dock::Right)] {
+                let prefs = DisplayPrefs {
+                    density,
+                    side,
+                    show_capsule: false,
+                    ..Default::default()
+                };
+                for n in [1, 20] {
+                    let mut board = demo::board(Variant::Ten);
+                    board.accounts.resize(n, board.accounts[0].clone());
+                    let limits = Limits {
+                        width: 900.,
+                        height: 740.,
+                    };
+                    let strip = rail_with(&board, 1., limits, 0, prefs);
+                    for rect in [
+                        strip.capsule,
+                        strip.capsule_legend,
+                        strip.capsule_chip,
+                        strip.capsule_title,
+                        strip.capsule_sub,
+                    ] {
+                        assert_eq!(rect, Rect::default());
+                    }
+                    let first = strip.cells[0].cell;
+                    assert_eq!(first.x, strip.body.x + RAIL_PAD);
+                    assert_eq!(first.y, strip.body.y);
+                    let last = strip.cells.last().unwrap().cell;
+                    assert_eq!(last.bottom(), strip.body.bottom());
+                    assert_eq!(
+                        strip
+                            .cells
+                            .iter()
+                            .map(|c| c.cell.right())
+                            .fold(0., f32::max)
+                            + RAIL_PAD,
+                        strip.body.right()
+                    );
+                    assert_eq!(strip.hit(first.x - 2., first.cy()), Hit::Body);
+                    if side.is_some() {
+                        assert_eq!(
+                            first.w,
+                            if density == RailDensity::Slim {
+                                136.
+                            } else {
+                                CAPSULE_W
+                            }
+                        );
+                    }
+                    if n > 1 {
+                        assert!(!strip.separators.is_empty());
+                        assert!(strip
+                            .separators
+                            .iter()
+                            .all(|r| (r.w > r.h) == side.is_some()));
+                    }
+                    let card = hover_card(strip.scale);
+                    for above in [false, true] {
+                        let mut panel = panel_in(&board, strip.clone(), limits, 0);
+                        panel.position_header(panel.body.w - strip.body.w, above);
+                        assert!(panel.body.contains_rect(&panel.rail.body));
+                        assert!(panel.rail.capsule.is_empty());
+                        let row = panel.table_rows[0].row;
+                        assert!(!panel.on_strip(row.cx(), row.cy()));
+                        assert_eq!(panel.hit(row.cx(), row.cy()), Hit::PanelRow(0));
+                        for cell in &strip.cells {
+                            let i = cell.index;
+                            assert_eq!(strip.hit(cell.ring.cx(), cell.ring.cy()), Hit::Ring(i));
+                            let ring = panel.rail.cell(i).unwrap().ring;
+                            assert!(panel.on_strip(ring.cx(), ring.cy()));
+                            assert_eq!(panel.hit(ring.cx(), ring.cy()), Hit::Ring(i));
+                            let (dx, dy) = hover_offset(&strip, &card, i, above).unwrap();
+                            let hover = card.body.offset(dx as f32, dy as f32);
+                            match side {
+                                Some(Dock::Left) => assert!(hover.x > strip.body.right()),
+                                Some(Dock::Right) => assert!(hover.right() < strip.body.x),
+                                _ if above => assert!(hover.bottom() < strip.body.y),
+                                _ => assert!(hover.y > strip.body.bottom()),
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rings_only_wraps_and_fits_exact_vertical_limits() {
+        let mut board = demo::board(Variant::Single);
+        board.accounts.resize(24, board.accounts[0].clone());
+        let limits = Limits {
+            width: 800.,
+            height: 448.,
+        };
+        for density in [RailDensity::Standard, RailDensity::Slim] {
+            let mut prefs = DisplayPrefs {
+                density,
+                show_capsule: false,
+                ..Default::default()
+            };
+            let strip = rail_with(&board, 1., limits, 0, prefs);
+            let columns = ((limits.width - 2. * RAIL_PAD) / strip.cells[0].cell.w) as usize;
+            assert_eq!(strip.cells[columns].cell.x, strip.body.x + RAIL_PAD);
+            assert_eq!(strip.cells[columns].cell.y, strip.cells[0].cell.bottom());
+            assert!(strip.body.w <= limits.width);
+            prefs.side = Some(Dock::Right);
+            let height = 10. * strip.cells[0].cell.h;
+            for (h, count) in [(height, 10), (height - 1., 9)] {
+                let strip = rail_with(
+                    &board,
+                    1.,
+                    Limits {
+                        height: h,
+                        ..limits
+                    },
+                    2,
+                    prefs,
+                );
+                assert_eq!(strip.cells.len(), count);
+                assert_eq!(strip.cells[0].index, 2);
+                assert_eq!(strip.body.h, count as f32 * strip.cells[0].cell.h);
+            }
+        }
+    }
+
+    #[test]
+    fn capsule_only_and_empty_boards_keep_a_clickable_capsule() {
+        assert!(DisplayPrefs::default().show_capsule);
+        let mut board = demo::board(Variant::Single);
+        for density in [
+            RailDensity::Capsule,
+            RailDensity::Standard,
+            RailDensity::Slim,
+        ] {
+            if density != RailDensity::Capsule {
+                board.accounts.clear();
+                board.capsule = None;
+                board.next = None;
+                assert_eq!(crate::draw::model::empty_title(&board), "연결된 계정 없음");
+            }
+            let prefs = DisplayPrefs {
+                density,
+                show_capsule: false,
+                ..Default::default()
+            };
+            let strip = rail_with(&board, 1., Limits::SURFACE, 0, prefs);
+            assert!(strip.cells.is_empty());
+            assert_eq!(
+                strip.hit(strip.capsule.cx(), strip.capsule.cy()),
+                Hit::Capsule
+            );
+        }
     }
 
     #[test]

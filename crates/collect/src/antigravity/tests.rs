@@ -646,6 +646,9 @@ fn agy_usage_isolates_the_harness_and_passes_log_file_before_the_subcommand() {
              if defined ANTIGRAVITY_BD_TEST exit /b 4\r\n\
              if defined AGY_BD_TEST exit /b 5\r\n\
              if defined GEMINI_HOME exit /b 6\r\n\
+             if defined SSH_CONNECTION exit /b 7\r\n\
+             if defined SSH_CLIENT exit /b 8\r\n\
+             if defined SSH_TTY exit /b 9\r\n\
              echo {line}\r\n"
         ),
     )
@@ -656,6 +659,9 @@ fn agy_usage_isolates_the_harness_and_passes_log_file_before_the_subcommand() {
         "ANTIGRAVITY_BD_TEST",
         "AGY_BD_TEST",
         "GEMINI_HOME",
+        "SSH_CONNECTION",
+        "SSH_CLIENT",
+        "SSH_TTY",
         "AGY_CLI_DISABLE_AUTO_UPDATE",
     ]
     .map(|key| (key, std::env::var_os(key)));

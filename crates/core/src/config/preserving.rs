@@ -31,6 +31,7 @@ impl Section {
                     | "metric"
                     | "theme"
                     | "idle_opacity"
+                    | "show_capsule"
                     | "show_rank_badges"
                     | "hide_in_fullscreen"
                     | "vertical_on_side"

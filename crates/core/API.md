@@ -187,7 +187,7 @@ Strings (all Korean, produced by `fmt`):
 ```rust
 struct Config { general: General { poll_minutes /*10*/ }, rail: Rail { dock, ghost, autostart, position: Option<Position{x,y}>,
                 density: RailDensity, caption: RailCaption, metric: MetricDisplay, theme: ThemePref,
-                idle_opacity: u8, show_rank_badges: bool, hide_in_fullscreen: bool, vertical_on_side: bool },
+                idle_opacity: u8, show_capsule: bool, show_rank_badges: bool, hide_in_fullscreen: bool, vertical_on_side: bool },
                 accounts: Vec<AccountConfig> }
 enum RailDensity { Standard, Slim, Capsule }
 enum RailCaption { Reset, Percent, Hidden }

@@ -13,7 +13,7 @@ use crate::{
     theme::{Color, Palette},
 };
 use burndeck_core::{
-    Dock, MetricDisplay, Provider, Rail, RailCaption, RailDensity, SourcePref, ThemePref,
+    Board, Dock, MetricDisplay, Provider, Rail, RailCaption, RailDensity, SourcePref, ThemePref,
 };
 
 fn r(x: f32, y: f32, w: f32, h: f32) -> Rect {
@@ -46,9 +46,9 @@ pub fn paint(
     };
     ui.sidebar();
     match s.tab {
-        Tab::Accounts => ui.accounts(),
+        Tab::Accounts => ui.accounts(scene.board),
         Tab::Display => ui.display(scene, rail),
-        Tab::Doctor => ui.doctor(),
+        Tab::Doctor => ui.doctor(scene.board),
         Tab::System => ui.system(rail),
     }
     if s.tab != Tab::Accounts || s.draft.is_none() {
@@ -75,6 +75,14 @@ struct Painter<'a, 'b> {
 }
 
 impl Painter<'_, '_> {
+    fn status_color(&self, tone: StatusTone) -> Color {
+        match tone {
+            StatusTone::Good => self.p.green,
+            StatusTone::Warn => self.p.amber,
+            StatusTone::Error => self.p.red,
+            StatusTone::Muted => self.p.muted,
+        }
+    }
     fn text(&self, rect: Rect, t: &str, size: f32, weight: u16, color: Color) {
         self.c
             .text(t, rect, Align::Left, &TextStyle::new(size, weight, color));
@@ -292,7 +300,7 @@ impl Painter<'_, '_> {
         );
     }
 
-    fn accounts(&mut self) {
+    fn accounts(&mut self, board: &Board) {
         let s = self.s;
         let c = self.c;
         let p = self.p;
@@ -345,10 +353,9 @@ impl Painter<'_, '_> {
             self.text(r(223., row.y + 26., 110., 18.), &a.id, 11.5, 400, p.muted);
             let color = if !a.is_polled() {
                 p.muted
-            } else if s.health[i].good(a) {
-                p.green
             } else {
-                p.amber
+                let live = s.live_account(i, board).map(|v| v.trust);
+                self.status_color(s.health[i].tone(a, live))
             };
             c.fill_circle(Point::new(345., row.cy()), 3.5, color);
             if !a.enabled {
@@ -401,7 +408,9 @@ impl Painter<'_, '_> {
         let claude = a.provider == Provider::Claude;
         let gemini = a.provider == Provider::Gemini;
         self.card(r(390., 15., 392., 70.));
-        let mut mark = s.sample.clone();
+        let view = s.live_account(s.selected, board);
+        let live = view.map(|v| v.trust);
+        let mut mark = view.unwrap_or(&s.sample).clone();
         mark.provider = a.provider;
         mark.initial.clone_from(&a.initial);
         mark.rank = None;
@@ -410,6 +419,7 @@ impl Painter<'_, '_> {
             .nth(1)
             .is_some();
         let ring = r(404., 28., 44., 44.);
+        let badge = layout::BADGE * ring.w / layout::RING_BOX;
         draw::ring::paint(
             c,
             &ink,
@@ -419,22 +429,24 @@ impl Painter<'_, '_> {
                 cell: ring,
                 ring,
                 caption: ring,
-                badge: ring,
+                badge: r(ring.right() - badge / 2., ring.y, badge, badge),
             },
-            Default::default(),
+            layout::DisplayPrefs {
+                caption: RailCaption::Hidden,
+                ..Default::default()
+            },
             multi,
         );
         let title = a.display_label();
         let title_width = (c.measure(title, &TextStyle::new(17., 700, p.fg)) + 3.).min(125.);
         self.text(r(462., 26., title_width, 24.), title, 17., 700, p.fg);
         parts::pill(c, &ink, a.provider.display_name(), 469. + title_width, 38.);
-        self.text(
-            r(462., 50., 197., 23.),
-            &health.summary(a),
-            11.5,
-            500,
-            if health.good(a) { p.green } else { p.muted },
-        );
+        let rect = r(462., 50., 197., 23.);
+        let summary = health.summary(a, live);
+        let color = self.status_color(health.tone(a, live));
+        let width = c.measure(&summary, &TextStyle::new(11.5, 500, color));
+        let size = 11.5 * ((rect.w - 2.) / width).min(1.);
+        self.text(rect, &summary, size, 500, color);
         self.switch(
             r(664., 32., 105., 36.),
             "레일 표시",
@@ -741,7 +753,13 @@ impl Painter<'_, '_> {
             3,
         );
         self.switch(
-            toggle(436.),
+            r(205., 436., 258., 32.),
+            "지금 추천 캡슐 표시",
+            v.show_capsule || v.density == RailDensity::Capsule,
+            Action::Capsule,
+        );
+        self.switch(
+            r(495., 436., 264., 32.),
             "순위 배지 표시 (1·2·3)",
             v.show_rank_badges,
             Action::Rank,
@@ -766,7 +784,7 @@ impl Painter<'_, '_> {
         );
     }
 
-    fn doctor(&mut self) {
+    fn doctor(&mut self, board: &Board) {
         let p = self.p;
         self.heading(
             "수집 · 진단",
@@ -808,37 +826,13 @@ impl Painter<'_, '_> {
                 r(211., y + 24., 25., 25.),
                 p.initial(provider),
             );
-            let report = self.s.report.as_ref().and_then(|v| v.provider(provider));
-            let cli = report.is_none_or(|v| v.exe_found());
-            let count = report.map_or_else(
-                || {
-                    self.s
-                        .saved
-                        .accounts
-                        .iter()
-                        .filter(|a| a.provider == provider && !a.manual)
-                        .count()
-                },
-                |v| v.logins.iter().filter(|l| l.present).count(),
-            );
-            let expired =
-                report.is_some_and(|v| v.logins.iter().any(|l| l.token_expired == Some(true)));
-            let version = report.and_then(|v| v.version.as_deref()).unwrap_or("");
-            let note = if expired {
-                "만료된 로그인이 있습니다 · CLI 로그인을 확인하세요"
-            } else if let Some(v) = report {
-                v.notes
-                    .first()
-                    .or_else(|| {
-                        v.logins
-                            .iter()
-                            .filter(|l| l.present || count == 0)
-                            .find_map(|l| l.notes.first())
-                    })
-                    .map_or("저장된 로그인 확인됨", String::as_str)
-            } else {
-                "데모 진단 · 실제 로그인 파일을 읽지 않습니다"
-            };
+            let DoctorStatus {
+                cli,
+                version,
+                tone,
+                badge,
+                note,
+            } = self.s.doctor_status(provider, board);
             self.text(
                 r(258., y + 10., 110., 24.),
                 provider.display_name(),
@@ -853,20 +847,10 @@ impl Painter<'_, '_> {
                 500,
                 p.muted,
             );
-            let color = if cli && count > 0 && !expired {
-                p.green
-            } else {
-                p.amber
-            };
+            let color = self.status_color(tone);
             self.text(r(258., y + 37., 501., 22.), note, 12., 400, p.muted);
             self.c.fill_circle(Point::new(667., y + 22.), 3.5, color);
-            self.text(
-                r(679., y + 10., 87., 24.),
-                &format!("로그인 {count}개"),
-                12.,
-                600,
-                color,
-            );
+            self.text(r(679., y + 10., 87., 24.), &badge, 12., 600, color);
         }
     }
 

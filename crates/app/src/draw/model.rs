@@ -281,9 +281,10 @@ pub fn same_rail(old: &Board, new: &Board, scale: f32) -> bool {
 }
 
 pub fn same_strip(old: &Board, new: &Board, scale: f32, prefs: DisplayPrefs) -> bool {
-    old.capsule == new.capsule
-        && (old.capsule.is_some() || empty_title(old) == empty_title(new))
-        && old.accounts.len() == new.accounts.len()
+    old.accounts.len() == new.accounts.len()
+        && (!prefs.shows_capsule(!new.accounts.is_empty())
+            || (old.capsule == new.capsule
+                && (old.capsule.is_some() || empty_title(old) == empty_title(new))))
         && old.accounts.iter().zip(&new.accounts).all(|(a, b)| {
             a.initial == b.initial
                 && (prefs.side.is_none() || a.label == b.label)
@@ -407,6 +408,21 @@ pub fn split(from: f32, to: f32, at: f32) -> (Option<Span>, Option<Span>) {
 mod tests {
     use super::*;
     use crate::demo::{self, Variant};
+
+    #[test]
+    fn hidden_capsule_changes_do_not_invalidate_rings() {
+        let old = demo::board(Variant::Mockup);
+        let mut new = old.clone();
+        new.capsule = None;
+        let mut prefs = DisplayPrefs {
+            show_capsule: false,
+            ..Default::default()
+        };
+        assert!(same_strip(&old, &new, 1., prefs));
+        assert!(!same_rail(&old, &new, 1.));
+        prefs.density = burndeck_core::RailDensity::Capsule;
+        assert!(!same_strip(&old, &new, 1., prefs));
+    }
 
     #[test]
     fn displayed_metrics_captions_and_badges_preserve_status() {

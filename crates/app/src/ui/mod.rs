@@ -946,14 +946,14 @@ impl App {
     }
 
     /// A client-area point on the rail strip that is neither the capsule
-    /// nor a ring (the padding left of the capsule).
+    /// nor a ring (the left padding).
     pub fn strip_point(&self) -> Option<(i32, i32)> {
         let view = self.view.as_ref()?;
         let body = view.body();
         let rail = view.rail();
         Some((
-            (rail.body.x + (rail.capsule.x - rail.body.x) / 2.0 - body.x).round() as i32,
-            (rail.capsule.cy() - body.y).round() as i32,
+            (rail.body.x + (layout::RAIL_PAD * rail.scale).round() / 2.0 - body.x).round() as i32,
+            (rail.body.cy() - body.y).round() as i32,
         ))
     }
 }

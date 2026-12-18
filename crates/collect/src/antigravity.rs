@@ -84,6 +84,10 @@ fn usage_cmd(agy: &Path, ctx: &Ctx) -> Cmd {
         .env_remove_prefix("ANTIGRAVITY_")
         .env_remove_prefix("AGY_")
         .env_remove("GEMINI_HOME")
+        // agy skips Windows Credential Manager when it detects an SSH session.
+        .env_remove("SSH_CONNECTION")
+        .env_remove("SSH_CLIENT")
+        .env_remove("SSH_TTY")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .env("NO_COLOR", "1")
         .cwd(ctx.neutral_cwd())

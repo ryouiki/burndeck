@@ -94,7 +94,9 @@ pub fn build_spec(req: &LoginRequest, ctx: &Ctx) -> Result<LoginSpec, String> {
         }
         Provider::Gemini => {
             spec.env_remove_prefixes = vec!["ANTIGRAVITY_".into(), "AGY_".into()];
-            spec.env_remove.push("GEMINI_HOME".into());
+            spec.env_remove.extend(
+                ["GEMINI_HOME", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"].map(String::from),
+            );
             spec.envs
                 .push(("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()));
             return Ok(spec); // Antigravity has one OS-wide login.
@@ -476,7 +478,10 @@ mod tests {
         assert_eq!(exe::spec(Provider::Gemini).name, "agy");
         assert_eq!(spec.args, ["login"]);
         assert_eq!(spec.env_remove_prefixes, ["ANTIGRAVITY_", "AGY_"]);
-        assert_eq!(spec.env_remove, ["GEMINI_HOME"]);
+        assert_eq!(
+            spec.env_remove,
+            ["GEMINI_HOME", "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY"]
+        );
         assert_eq!(
             spec.envs,
             [("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into())]

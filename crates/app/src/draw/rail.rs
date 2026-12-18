@@ -134,7 +134,9 @@ pub fn paint(
         };
         parts::body(canvas, &ink, l.body, l.radius, alpha);
     }
-    paint_capsule(canvas, &ink, scene, l, state.hover == Hit::Capsule);
+    if !l.capsule.is_empty() {
+        paint_capsule(canvas, &ink, scene, l, state.hover == Hit::Capsule);
+    }
     for separator in &l.separators {
         canvas.fill_rect_crisp(*separator, ink.p.border_strong);
     }
