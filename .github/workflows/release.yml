@@ -16,10 +16,13 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Same toolchain as local builds (see docs/architecture.md, "빌드 환경"):
+      # the self-contained GNU target, with the windows crate pinned to 0.58.
       - name: Rust toolchain
         run: |
-          rustup toolchain install stable --profile minimal
-          rustup default stable
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup default stable-x86_64-pc-windows-gnu
+          rustc -V
 
       - name: Test
         run: cargo test --workspace --release
