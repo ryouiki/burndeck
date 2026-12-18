@@ -18,8 +18,9 @@
 //! What is verified on the probe machine (agy 1.5.32, a personal account):
 //! the JSON shape with four untouched buckets, and the network failure
 //! text. **Never observed**: a bucket with usage, a real reset time, the
-//! signed-out output, an enterprise account. `used = 1 - remaining_fraction`
-//! follows the field name and the CLI's own text output.
+//! signed-out output. `used = 1 - remaining_fraction` follows the field
+//! name and the CLI's own text output. Separately, agy 1.6.0 on Gemini
+//! Enterprise Standard reported no quota summary on stderr and exited 1.
 //!
 //! The call is not a light query: it boots the whole agy runtime (about
 //! 5 s, 190 MB, three or more backend calls). It gets a generous timeout
@@ -57,6 +58,10 @@ pub const NOT_INSTALLED_DETAIL: &str = "agy executable not found";
 /// buckets: a shared-pool Workspace plan, whose quota only the admin
 /// console shows.
 pub const NO_METERED_BUCKETS_DETAIL: &str = "no metered quota buckets for this plan";
+
+/// agy explicitly reports no quota summary for this account. Keep this
+/// separate from a successful JSON response with no metered buckets.
+pub const NO_QUOTA_SUMMARY_DETAIL: &str = FetchError::AGY_NO_QUOTA_SUMMARY;
 
 /// Detail of the `signin` error.
 pub const NOT_SIGNED_IN_DETAIL: &str = "agy is not signed in; run agy login";
@@ -105,7 +110,8 @@ fn usage_cmd(agy: &Path, ctx: &Ctx) -> Cmd {
 /// |---|---|---|
 /// | agy not installed | `unsupported` | [`NOT_INSTALLED_DETAIL`] |
 /// | not signed in | `signin` | [`NOT_SIGNED_IN_DETAIL`] |
-/// | plan without personal quota | `unsupported` | [`NO_METERED_BUCKETS_DETAIL`] |
+/// | account without a quota summary | `unsupported` | [`NO_QUOTA_SUMMARY_DETAIL`] |
+/// | no metered buckets in JSON | `unsupported` | [`NO_METERED_BUCKETS_DETAIL`] |
 /// | offline, timeout | `network` | |
 pub fn official(account: &AccountConfig, ctx: &Ctx) -> Result<Reading, FetchError> {
     let Some(found) = exe::find(Provider::Gemini, account.exe.as_deref(), ctx) else {
@@ -185,6 +191,9 @@ pub fn reading_from_usage_output(
         let class = classify_failure(text);
         let detail = match (class, exit_code) {
             (FetchErrorClass::SignIn, _) => NOT_SIGNED_IN_DETAIL.to_string(),
+            (FetchErrorClass::Unsupported, _) if no_quota_summary(text) => {
+                NO_QUOTA_SUMMARY_DETAIL.to_string()
+            }
             (_, Some(code)) => format!("agy usage failed (exit {code})"),
             (_, None) => "agy usage failed".to_string(),
         };
@@ -224,7 +233,7 @@ pub fn reading_from_usage_output(
             return Err(if said.is_empty() {
                 failed(&combined)
             } else {
-                failed(&said.join(" "))
+                failed(&said.join("\n"))
             });
         }
     }
@@ -504,9 +513,22 @@ fn standalone_numbers(text: &str) -> Vec<u32> {
         .collect()
 }
 
+/// Only match the complete diagnostic. Failures retrieving the summary
+/// (e.g. a timeout) must keep their own classification.
+fn no_quota_summary(text: &str) -> bool {
+    text.lines().any(|line| {
+        let line = line.trim().trim_end_matches('.');
+        let message = match line.split_once(':') {
+            Some((kind, body)) if kind.eq_ignore_ascii_case("error") => body.trim_start(),
+            _ => line,
+        };
+        message.eq_ignore_ascii_case("no quota summary is available for this account")
+    })
+}
+
 /// What a failed `agy usage` said → error class. Pure.
 ///
-/// Observed: the network failure (`dial tcp ...`). The signed-out phrases
+/// Observed: network failure (`dial tcp ...`) and no quota summary. Sign-in errors
 /// are message templates found as static strings in the executable
 /// (``not signed in; run `agy login` to sign in first``, `You are not
 /// logged into Antigravity.`); the rest is the probe's list of guesses.
@@ -547,6 +569,7 @@ pub fn classify_failure(text: &str) -> FetchErrorClass {
         return FetchErrorClass::RateLimited;
     }
     if status(403)
+        || no_quota_summary(text)
         || has(&[
             "gemini api key",
             "isn't available when",

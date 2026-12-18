@@ -41,7 +41,7 @@ crates/
 | 공급자 | official | unofficial |
 |---|---|---|
 | Claude | 상태줄 스냅샷, 필요 시 `claude -p "/usage"` | `api/oauth/usage` GET → CLI 캐시 |
-| Codex | `codex app-server` JSON-RPC | `wham/usage` GET → rollout 로그 |
+| Codex | `codex app-server` JSON-RPC → 수치가 없으면 로컬 세션 기록(`local_fallback` 기본 켜짐) | `wham/usage` GET → rollout 로그 |
 | Gemini (Antigravity) | `agy --log-file NUL usage --json` | 미지원 |
 | Grok | `grok usage --json` → `grok agent stdio`의 `_x.ai/billing` | 과금 GET → CLI 로그 |
 

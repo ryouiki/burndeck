@@ -3,8 +3,10 @@
 //! Order: the account's explicit `exe` (through `expand_path`) → `PATH`
 //! (native `.exe`; an npm-style `.cmd` shim is followed to the real
 //! executable where the probe notes give the layout) → the install
-//! locations seen during the probes. A `.cmd` / `.ps1` shim itself is never
-//! returned: it cannot be started without a shell.
+//! locations seen during the probes → signed Codex Desktop runtime.
+//! A `.cmd` / `.ps1` shim itself cannot be started without a shell.
+
+mod desktop;
 
 use std::path::{Path, PathBuf};
 
@@ -114,16 +116,39 @@ pub fn find(provider: Provider, explicit: Option<&str>, ctx: &Ctx) -> Option<Fou
 /// user named a file, so falling back to another install would hide the
 /// mistake.
 pub fn resolve(spec: &ExeSpec, explicit: Option<&str>, ctx: &Ctx) -> Option<FoundExe> {
+    resolve_with(spec, explicit, ctx, &desktop::trusted)
+}
+
+fn resolve_with(
+    spec: &ExeSpec,
+    explicit: Option<&str>,
+    ctx: &Ctx,
+    trusted: &dyn Fn(&Path) -> bool,
+) -> Option<FoundExe> {
+    let desktop = (spec.name == CODEX.name)
+        .then(|| ctx.env("LOCALAPPDATA"))
+        .flatten()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .map(|path| path.join(r"OpenAI\Codex\bin"));
+    // A desktop-launched process may have the runtime on PATH while
+    // Explorer does not. Apply the same check to that location either way.
+    let usable = |path: &Path| {
+        path.is_file()
+            && desktop
+                .as_deref()
+                .is_none_or(|bin| !desktop::in_bin(path, bin) || trusted(path))
+    };
     if let Some(raw) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
         let path = ctx.expand_path(raw);
         if is_script(&path) {
             let dir = path.parent()?;
-            return shim_target(spec, dir).map(|path| FoundExe {
+            return shim_target(spec, dir, &usable).map(|path| FoundExe {
                 path,
                 via: ExeVia::Config,
             });
         }
-        return path.is_file().then_some(FoundExe {
+        return usable(&path).then_some(FoundExe {
             path,
             via: ExeVia::Config,
         });
@@ -132,14 +157,14 @@ pub fn resolve(spec: &ExeSpec, explicit: Option<&str>, ctx: &Ctx) -> Option<Foun
     let exe_name = format!("{}.exe", spec.name);
     for dir in path_dirs(ctx) {
         let native = dir.join(&exe_name);
-        if native.is_file() {
+        if usable(&native) {
             return Some(FoundExe {
                 path: native,
                 via: ExeVia::Path,
             });
         }
         if dir.join(format!("{}.cmd", spec.name)).is_file() {
-            if let Some(path) = shim_target(spec, &dir) {
+            if let Some(path) = shim_target(spec, &dir, &usable) {
                 return Some(FoundExe {
                     path,
                     via: ExeVia::Shim,
@@ -151,18 +176,19 @@ pub fn resolve(spec: &ExeSpec, explicit: Option<&str>, ctx: &Ctx) -> Option<Foun
     spec.known
         .iter()
         .map(|raw| ctx.expand_path(raw))
-        .find(|p| !p.to_string_lossy().contains('%') && p.is_file())
+        .find(|p| !p.to_string_lossy().contains('%') && usable(p))
+        .or_else(|| desktop::discover(desktop.as_deref()?, trusted))
         .map(|path| FoundExe {
             path,
             via: ExeVia::Known,
         })
 }
 
-fn shim_target(spec: &ExeSpec, shim_dir: &Path) -> Option<PathBuf> {
+fn shim_target(spec: &ExeSpec, shim_dir: &Path, usable: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
     spec.shim_targets
         .iter()
         .map(|rel| shim_dir.join(rel))
-        .find(|p| p.is_file())
+        .find(|p| usable(p))
 }
 
 fn is_script(path: &Path) -> bool {
@@ -215,6 +241,7 @@ mod tests {
             p
         }
         fn ctx(&self, path_dirs: &[&str]) -> Ctx {
+            let local = self.root.to_string_lossy().into_owned();
             let path = path_dirs
                 .iter()
                 .map(|d| self.root.join(d).to_string_lossy().into_owned())
@@ -224,7 +251,11 @@ mod tests {
                 0,
                 self.root.join("data"),
                 self.root.join("home"),
-                move |k| (k == "PATH").then(|| path.clone()),
+                move |k| match k {
+                    "PATH" => Some(path.clone()),
+                    "LOCALAPPDATA" => Some(local.clone()),
+                    _ => None,
+                },
             )
         }
     }
@@ -233,6 +264,77 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.root);
         }
+    }
+
+    #[test]
+    fn desktop_checks_candidates_in_order_and_skips_other_tools() {
+        use std::cell::RefCell;
+        use std::time::{Duration, SystemTime};
+
+        let sb = Sandbox::new("desktop-order");
+        let old = sb.touch(r"OpenAI\Codex\bin\1234567890abcdef\codex.exe");
+        fs::File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(SystemTime::now() - Duration::from_secs(120))
+            .unwrap();
+        let newest = sb.touch(r"OpenAI\Codex\bin\abcdef1234567890\codex.exe");
+        sb.touch(r"OpenAI\Codex\bin\not-a-runtime\codex.exe");
+        sb.touch(r"OpenAI\Codex\bin\1111111111111111\other.exe");
+        let ctx = sb.ctx(&[]);
+        let seen = RefCell::new(Vec::new());
+        let found = resolve_with(&CODEX, None, &ctx, &|candidate| {
+            seen.borrow_mut().push(candidate.to_owned());
+            candidate == old
+        })
+        .unwrap();
+        assert_eq!(found.via, ExeVia::Known);
+        assert_eq!(found.path, old);
+        assert_eq!(seen.into_inner(), [newest, old]);
+    }
+
+    #[test]
+    fn desktop_does_not_override_existing_cli_or_bad_explicit_path() {
+        let sb = Sandbox::new("desktop-precedence");
+        sb.touch(r"OpenAI\Codex\bin\abcdef1234567890\codex.exe");
+        let known = sb.touch(r"Programs\OpenAI\Codex\bin\codex.exe");
+        let cli = sb.touch(r"tools\codex.exe");
+        let unexpected = |_: &Path| panic!("standalone CLI needs no desktop probe");
+        let ctx = sb.ctx(&["tools"]);
+        assert_eq!(
+            resolve_with(&CODEX, None, &ctx, &unexpected).unwrap().path,
+            cli
+        );
+        assert_eq!(
+            resolve_with(&CODEX, None, &sb.ctx(&[]), &unexpected)
+                .unwrap()
+                .path,
+            known
+        );
+        assert_eq!(
+            resolve_with(&CODEX, Some(r"~\missing.exe"), &ctx, &unexpected),
+            None
+        );
+    }
+
+    #[test]
+    fn unsigned_desktop_runtime_is_never_launched_even_from_path() {
+        let sb = Sandbox::new("desktop-unsigned");
+        let path = sb.touch(r"OpenAI\Codex\bin\abcdef1234567890\codex.exe");
+        let ctx = sb.ctx(&[r"OpenAI\Codex\bin\abcdef1234567890"]);
+        assert!(desktop::in_bin(&path, &sb.root.join(r"OPENAI\codex\BIN")));
+        assert_eq!(find(Provider::Codex, None, &ctx), None);
+        assert_eq!(
+            find(Provider::Codex, Some(&path.to_string_lossy()), &ctx),
+            None
+        );
+        let found = resolve_with(&CODEX, None, &ctx, &|p| p == path).unwrap();
+        assert_eq!(found.via, ExeVia::Path);
+        assert_eq!(found.path, path);
+        let fallback = sb.touch(r"tools\codex.exe");
+        let ctx = sb.ctx(&[r"OpenAI\Codex\bin\abcdef1234567890", "tools"]);
+        assert_eq!(find(Provider::Codex, None, &ctx).unwrap().path, fallback);
     }
 
     #[test]

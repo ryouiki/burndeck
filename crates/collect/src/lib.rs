@@ -35,7 +35,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use burndeck_core::config::{self, AccountConfig};
-use burndeck_core::model::{FetchError, FetchErrorClass, Provider, Reading, SourceKind};
+use burndeck_core::model::{
+    FetchError, FetchErrorClass, Provider, Reading, SourceKind, SourcePref,
+};
 use burndeck_core::time::EpochSecs;
 
 /// The name announced to vendors (JSON-RPC `clientInfo`, `User-Agent`).
@@ -261,6 +263,8 @@ pub fn collector(provider: Provider) -> Collector {
 ///   unofficial one only when the preference names it.
 /// - With `official-then-unofficial` the second collector runs only when
 ///   the first failed or returned a reading without any usage number.
+/// - With the default Codex settings an unsuccessful official lookup can
+///   still return a dated local snapshot. This never calls the WHAM endpoint.
 ///
 /// If nothing is usable, a rate limit takes precedence, then a reading without
 /// numbers if a collector returned one (it carries the plan and does not
@@ -324,6 +328,20 @@ fn collect_sources(
             }
         }
     }
+    // The explicitly selected unofficial path already checks the session
+    // files. Never fall through to a second remote request by default.
+    // note_limit() above still enforces backoff when a local reading succeeds.
+    if account.provider == Provider::Codex
+        && account.source == SourcePref::Official
+        && account.local_fallback
+        && !ctx.children.cancelled()
+    {
+        if let Ok(local) = codex::local_usage(account, ctx) {
+            if local.is_usable() {
+                return Ok(local);
+            }
+        }
+    }
     if let Some(i) = errors
         .iter()
         .position(|e| e.class == FetchErrorClass::RateLimited)
@@ -358,7 +376,7 @@ pub fn fetch_all<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use burndeck_core::model::{SourcePref, UsageWindow};
+    use burndeck_core::model::UsageWindow;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     static OFFICIAL_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -415,6 +433,58 @@ mod tests {
             official,
             unofficial,
         }
+    }
+
+    #[test]
+    fn codex_official_prefers_live_then_local_without_another_network_call() {
+        let root = std::env::temp_dir().join(format!("bd-codex-local-{}", std::process::id()));
+        let sessions = root.join("profile/sessions");
+        std::fs::create_dir_all(&sessions).unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/codex.rollout.redacted.json"
+        ))
+        .unwrap();
+        let sample = sessions.join("rollout-1.jsonl");
+        std::fs::write(&sample, fixture.to_string()).unwrap();
+        let mut a = account(SourcePref::Official);
+        a.config_dir = Some(root.join("profile").to_string_lossy().into_owned());
+        let never: CollectFn = |_, _| panic!("must not call the unofficial collector");
+        let c = ctx();
+        let live = fetch_with(&pair(ok_official, never), &a, &c).unwrap();
+        assert_eq!(live.source, SourceKind::Official);
+        for fallback in [unsupported as CollectFn, empty_official, expired] {
+            let r = fetch_with(&pair(fallback, never), &a, &c).unwrap();
+            assert_eq!(r.method, codex::METHOD_ROLLOUT);
+            assert_eq!(r.source, SourceKind::Unofficial);
+            assert_eq!(
+                r.as_of,
+                burndeck_core::parse_iso8601("2026-12-16T10:00:00Z").unwrap()
+            );
+        }
+        let limited = fetch_report(
+            &pair(|_, _| Err(FetchError::rate_limited("429")), never),
+            &a,
+            &c,
+        );
+        assert!(limited.rate_limited && limited.result.unwrap().is_usable());
+        a.local_fallback = false;
+        assert_eq!(
+            fetch_with(&pair(expired, never), &a, &c).unwrap_err().class,
+            FetchErrorClass::Expired
+        );
+        a.local_fallback = true;
+        a.manual = true;
+        assert!(fetch_with(&pair(never, never), &a, &c).is_err());
+        a.manual = false;
+        a.provider = Provider::Grok;
+        assert!(fetch_with(&pair(unsupported, never), &a, &c).is_err());
+        a.provider = Provider::Codex;
+        std::fs::write(&sample, "invalid").unwrap();
+        assert_eq!(
+            fetch_with(&pair(expired, never), &a, &c).unwrap_err().class,
+            FetchErrorClass::Expired
+        );
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

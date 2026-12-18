@@ -155,7 +155,7 @@ pub struct AccountView {
     pub last_error: Option<FetchError>,
     /// Why the most recent attempt failed, in Korean
     /// ([`fmt::error_reason`]): `"연결 실패"`, `"조회 제한"`, `"토큰 만료"`.
-    /// For an account without data this is also the caption; for a live or
+    /// For an account without data this can be shortened in the caption; for a live or
     /// stale account it is the secondary marker ("the value is old because
     /// the query is being throttled").
     pub error_note: Option<String>,
@@ -200,6 +200,14 @@ pub struct AccountView {
     pub forecast: Option<String>,
     /// Ranked accounts only: the note in the "지금 태울 순서" list.
     pub queue_note: Option<String>,
+}
+
+impl AccountView {
+    pub fn has_shared_quota(&self) -> bool {
+        self.last_error
+            .as_ref()
+            .is_some_and(|e| e.is_shared_quota(self.provider))
+    }
 }
 
 /// The NEXT ("지금") capsule.
@@ -429,13 +437,17 @@ fn build_account(
     live_secs: i64,
     now: EpochSecs,
 ) -> AccountView {
-    let trust = derive_trust(account.manual, state, live_secs, now);
-    // A manual account shows no numbers even if an old snapshot exists.
-    let reading: Option<&Reading> = if account.manual {
-        None
-    } else {
-        state.and_then(|s| s.last_reading.as_ref())
-    };
+    // Keep the last successful snapshot on disk, but never recommend a
+    // previous personal quota when agy now reports a shared account.
+    let state = state.filter(|_| !account.manual);
+    let last_error = state.and_then(|s| s.last_error.clone());
+    let visible = state.filter(|_| {
+        !last_error
+            .as_ref()
+            .is_some_and(|e| e.is_shared_quota(account.provider))
+    });
+    let trust = derive_trust(account.manual, visible, live_secs, now);
+    let reading: Option<&Reading> = visible.and_then(|s| s.last_reading.as_ref());
 
     let mut long = None;
     let mut short = None;
@@ -482,9 +494,6 @@ fn build_account(
         .as_ref()
         .map_or(0.0, |p| score(p.waste, p.hours_left, locked, trust));
     let has_data = matches!(trust, Trust::Live | Trust::Stale);
-    // A manual account is never fetched, so it has no fetch times or errors.
-    let state = state.filter(|_| !account.manual);
-    let last_error = state.and_then(|s| s.last_error.clone());
 
     AccountView {
         id: account.id.clone(),
@@ -501,7 +510,7 @@ fn build_account(
         last_success: state.and_then(|s| s.last_success),
         error_note: last_error
             .as_ref()
-            .map(|e| fmt::error_reason(e.class).to_string()),
+            .map(|e| fmt::fetch_error_reason(account.provider, e)),
         last_error,
         long,
         short,
@@ -557,10 +566,27 @@ fn fill_text(view: &mut AccountView, now: EpochSecs, clock: &LocalClock) {
             fmt::MANUAL.to_string(),
             CaptionKind::Manual,
         ),
+        Trust::SignIn
+            if view
+                .last_error
+                .as_ref()
+                .is_some_and(|e| e.codex_renewal_pending(view.provider)) =>
+        {
+            (
+                no_data(fmt::SIGN_IN_NEEDED),
+                "갱신".to_string(),
+                CaptionKind::SignIn,
+            )
+        }
         Trust::SignIn => (
             no_data(fmt::SIGN_IN_NEEDED),
             no_data_compact(fmt::error_reason_compact(FetchErrorClass::SignIn)),
             CaptionKind::SignIn,
+        ),
+        Trust::Unknown if view.has_shared_quota() => (
+            "공유 한도".to_string(),
+            "공유".to_string(),
+            CaptionKind::Unknown,
         ),
         Trust::Unknown => (
             no_data(fmt::UNKNOWN),
@@ -610,7 +636,7 @@ fn fill_text(view: &mut AccountView, now: EpochSecs, clock: &LocalClock) {
     // Status column.
     view.status = match view.trust {
         Trust::Manual => fmt::MANUAL_ENTRY.to_string(),
-        Trust::SignIn | Trust::Unknown | Trust::RateLimited => view.caption.clone(),
+        Trust::SignIn | Trust::Unknown | Trust::RateLimited => no_data(&view.caption),
         Trust::Live | Trust::Stale if view.long.as_ref().is_some_and(|l| l.used == Some(1.0)) => {
             Band::Done.ko().into()
         }
@@ -1444,6 +1470,66 @@ mod tests {
         assert_eq!(b.next, None);
         assert_eq!(b.capsule, None);
         assert!(b.ranked().is_empty());
+    }
+
+    #[test]
+    fn codex_pending_renewal_is_not_expiration() {
+        let mut c = config(&["codex"]);
+        c.accounts[0].provider = Provider::Codex;
+        for (error, status, label) in [
+            (
+                FetchError::sign_in(FetchError::CODEX_RENEWAL_REQUIRED),
+                "인증 갱신 필요",
+                "갱신",
+            ),
+            (
+                FetchError::sign_in(FetchError::CODEX_EXPIRY_UNKNOWN),
+                "만료 시각 미확인",
+                "갱신",
+            ),
+            (FetchError::expired("expired"), "토큰 만료", "만료"),
+            (FetchError::sign_in("401"), "로그인 필요", "로그인"),
+        ] {
+            let mut s = AccountState::new("codex");
+            s.apply(Err(error), now());
+            let b = board(&c, &[s]);
+            assert_eq!(b.accounts[0].caption_compact, label);
+            assert_eq!(b.accounts[0].status, status);
+        }
+    }
+
+    #[test]
+    fn shared_quota_hides_personal_numbers_until_the_next_success() {
+        let mut c = config(&["gemini"]);
+        c.accounts[0].provider = Provider::Gemini;
+        let mut s = state("gemini", 5 * M, vec![weekly(10.0, 50), five_hour(25.0)]);
+        let original = s.last_reading.clone().unwrap();
+        let no_summary = FetchError::unsupported(FetchError::AGY_NO_QUOTA_SUMMARY);
+        assert!(!no_summary.is_shared_quota(Provider::Codex));
+        s.apply(Err(no_summary), now() - M);
+        let b = board(&c, std::slice::from_ref(&s));
+        let a = &b.accounts[0];
+        assert!(a.has_shared_quota());
+        assert_eq!(a.trust, Trust::Unknown);
+        assert_eq!(a.excluded_reason.as_deref(), Some("공유 한도"));
+        assert!(a.long.is_none() && a.short.is_none() && a.extras.is_empty());
+        assert!(b.next.is_none());
+        assert_eq!(s.last_reading.as_ref(), Some(&original));
+
+        s.apply(Ok(original), now());
+        let b = board(&c, std::slice::from_ref(&s));
+        assert!(!b.accounts[0].has_shared_quota());
+        assert!(b.accounts[0].long.is_some());
+        assert_eq!(b.next, Some(0));
+
+        let mut other = AccountState::new("gemini");
+        other.apply(
+            Err(FetchError::unsupported("agy executable not found")),
+            now(),
+        );
+        let b = board(&c, &[other]);
+        assert!(!b.accounts[0].has_shared_quota());
+        assert_eq!(b.accounts[0].status, "지원 안 됨");
     }
 
     #[test]

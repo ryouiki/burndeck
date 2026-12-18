@@ -411,6 +411,47 @@ fn recorded_error_texts_are_classified() {
 }
 
 #[test]
+fn enterprise_quota_summary_failure_has_its_own_safe_detail() {
+    let stderr = "Error: no quota summary is available for this account\r\n";
+    assert_eq!(classify_failure(stderr), FetchErrorClass::Unsupported);
+    let e = official_with(
+        Path::new("agy.exe"),
+        &ctx_at(now()),
+        &|_| Ok(output(1, "", stderr, 5)),
+        &|| panic!("the explicit error needs no credential check"),
+    )
+    .unwrap_err();
+    assert_eq!(e.class, FetchErrorClass::Unsupported);
+    assert_eq!(e.detail, NO_QUOTA_SUMMARY_DETAIL);
+
+    let doc = json!({
+        "status": "ERROR",
+        "error": "No quota summary is available for this account.",
+        "message": "account: someone@example.com",
+    });
+    let e = reading_from_usage_output(Some(0), &doc.to_string(), "", now()).unwrap_err();
+    assert_eq!(e.class, FetchErrorClass::Unsupported);
+    assert_eq!(e.detail, NO_QUOTA_SUMMARY_DETAIL);
+    assert!(reading_from_usage_output(Some(0), &sample_stdout(), stderr, now()).is_ok());
+}
+
+#[test]
+fn generic_quota_and_unsupported_errors_do_not_imply_enterprise() {
+    for (message, expected) in [
+        (
+            "Error: no quota summary is available for this account: network timeout",
+            FetchErrorClass::Network,
+        ),
+        ("Error: quota summary missing", FetchErrorClass::Unknown),
+        ("Error: unknown command usage", FetchErrorClass::Unsupported),
+    ] {
+        let e = reading_from_usage_output(Some(1), "", message, now()).unwrap_err();
+        assert_eq!(e.class, expected, "{message}");
+        assert_eq!(e.detail, "agy usage failed (exit 1)");
+    }
+}
+
+#[test]
 fn other_failure_texts() {
     let class = classify_failure;
     assert_eq!(

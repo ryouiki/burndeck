@@ -315,6 +315,16 @@ fn offscreen_layout_keeps_controls_separate_and_gemini_official_only() {
             surface
                 .draw(&gfx, |canvas| {
                     let controls = paint::paint(canvas, &scene, &s, &s.saved.rail, 1.25, true);
+                    if tab == Tab::Accounts {
+                        assert_eq!(
+                            controls
+                                .hits
+                                .iter()
+                                .any(|(_, a)| *a == Action::LocalFallback),
+                            provider == Provider::Codex
+                                && s.account(s.selected).source == SourcePref::Official
+                        );
+                    }
                     if tab == Tab::Display {
                         for (action, title) in [
                             (Action::Capsule, "지금 추천 캡슐 표시"),

@@ -352,12 +352,13 @@ impl Settings {
                 self.success("계정 순서를 저장했습니다");
             }
             Provider(p) => self.state.provider(p, &self.ctx),
-            Enabled | Manual | Active | Source(_) => {
+            Enabled | Manual | Active | LocalFallback | Source(_) => {
                 let a = &mut self.state.draft.as_mut().unwrap().account;
                 match action {
                     Enabled => a.enabled = !a.enabled,
                     Manual => a.manual = !a.manual,
                     Active => a.active_refresh = Some(!a.active_refresh()),
+                    LocalFallback => a.local_fallback = !a.local_fallback,
                     Source(source) => a.source = source,
                     _ => unreachable!(),
                 }

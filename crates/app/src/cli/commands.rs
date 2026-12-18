@@ -4,7 +4,7 @@ use std::fmt::Write as _;
 use std::io::{self, IsTerminal, Read, Write};
 use std::time::{Duration, Instant};
 
-use burndeck_collect::{claude, detect, proc, util, Ctx};
+use burndeck_collect::{claude, codex, detect, proc, util, Ctx};
 use burndeck_core::{fmt, to_iso8601, Config, ConfigError, Provider, SourcePref};
 use serde_json::json;
 
@@ -124,6 +124,11 @@ pub fn fetch(
         let mut account = original.clone();
         if let Some(source) = source {
             account.source = source;
+            if source == SourcePref::Official {
+                // A diagnostic explicitly requesting the official source
+                // must surface its failure even when a local sample exists.
+                account.local_fallback = false;
+            }
         }
         ctx.now = util::now_epoch();
         let result = worker::fetch(&config, &account, &ctx, force);
@@ -131,8 +136,8 @@ pub fn fetch(
             let mut row = match result {
                 Ok(reading) => json!({"reading": reading}),
                 Err(e) => {
-                    let mut failure =
-                        json!({"error": {"class": e.class, "detail": fmt::error_reason(e.class)}});
+                    let detail = fmt::fetch_error_reason(account.provider, &e);
+                    let mut failure = json!({"error": {"class": e.class, "detail": detail}});
                     // An empty capture proves the hook ran, even though the
                     // collector correctly classifies it as unsupported.
                     if account.provider == Provider::Claude
@@ -158,7 +163,14 @@ pub fn fetch(
             let _ = write!(text, "{} · ", account.provider.display_name());
             match result {
                 Ok(r) => {
-                    let _ = writeln!(text, "{} · {}", r.method, to_iso8601(r.as_of));
+                    let method: &str = if account.provider == Provider::Codex
+                        && r.method == codex::METHOD_ROLLOUT
+                    {
+                        "로컬 기록 (rollout)"
+                    } else {
+                        &r.method
+                    };
+                    let _ = writeln!(text, "{method} · {}", to_iso8601(r.as_of));
                     for window in r.windows {
                         let reset = window
                             .resets_at
@@ -176,7 +188,7 @@ pub fn fetch(
                     let _ = writeln!(
                         text,
                         "{} ({})",
-                        fmt::error_reason(e.class),
+                        fmt::fetch_error_reason(account.provider, &e),
                         e.class.as_str()
                     );
                 }

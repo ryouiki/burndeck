@@ -107,7 +107,7 @@ impl<'de> Deserialize<'de> for Provider {
 pub enum SourceKind {
     /// The provider's documented path (CLI output, statusline payload).
     Official,
-    /// An undocumented endpoint or file. Only used when the account opts in.
+    /// A local session record or an explicitly enabled undocumented endpoint.
     Unofficial,
 }
 
@@ -555,6 +555,28 @@ fn de_detail<'de, D: Deserializer<'de>>(d: D) -> Result<String, D::Error> {
 }
 
 impl FetchError {
+    /// Stable marker for agy's explicit no-summary response. Never infer this
+    /// from a generic exit code, a missing CLI or an empty set of buckets.
+    pub const AGY_NO_QUOTA_SUMMARY: &'static str = "agy account has no personal quota summary";
+    pub const CODEX_RENEWAL_REQUIRED: &'static str = "Codex login renewal needed";
+    pub const CODEX_EXPIRY_UNKNOWN: &'static str = "Codex login expiry unknown";
+
+    /// Neither case establishes an expired or revoked login.
+    pub fn codex_renewal_pending(&self, provider: Provider) -> bool {
+        provider == Provider::Codex
+            && self.class == FetchErrorClass::SignIn
+            && matches!(
+                self.detail.as_str(),
+                Self::CODEX_RENEWAL_REQUIRED | Self::CODEX_EXPIRY_UNKNOWN
+            )
+    }
+
+    pub fn is_shared_quota(&self, provider: Provider) -> bool {
+        provider == Provider::Gemini
+            && self.class == FetchErrorClass::Unsupported
+            && self.detail == Self::AGY_NO_QUOTA_SUMMARY
+    }
+
     pub const MAX_DETAIL_CHARS: usize = 160;
     /// A run of this many characters from `[A-Za-z0-9_.-]` looks like a
     /// token, key or id and is replaced by [`FetchError::REDACTED`].

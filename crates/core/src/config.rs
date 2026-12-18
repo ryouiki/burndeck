@@ -70,6 +70,7 @@ vertical_on_side = true # 좌우에 붙이면 세로 배치
 #   active_refresh  true면 공식 CLI에 최신 값을 직접 물어본다 (Claude: claude -p "/usage").
 #               이때 CLI가 자기 로그인을 스스로 갱신할 수 있다.
 #               기본: Claude는 true(쉬는 계정도 최신 값), 나머지는 false
+#   local_fallback Codex 공식 조회 실패 시 이 프로필의 로컬 세션 기록 사용 (기본 true)
 
 [[accounts]]
 id = "claude-a"
@@ -168,6 +169,7 @@ pub const CONFIG_HELP: &str = r#"# burndeck 설정 (이 PC 전용). 저장하면
 #   active_refresh true면 공식 CLI에 최신 값을 직접 물어본다 (Claude: claude -p "/usage").
 #                  이때 CLI가 자기 로그인을 스스로 갱신할 수 있다.
 #                  기본: Claude는 true(쉬는 계정도 최신 값), 나머지는 false
+#   local_fallback Codex 공식 조회 실패 시 이 프로필의 로컬 세션 기록 사용 (기본 true)
 
 "#;
 
@@ -503,7 +505,7 @@ pub struct AccountConfig {
     /// The one or two characters in the middle of the ring.
     #[serde(default)]
     pub initial: String,
-    /// Which collector(s) may be used. Default: official only.
+    /// Which remote sources may be used. Default: official only.
     #[serde(default, skip_serializing_if = "is_default_source")]
     pub source: SourcePref,
     /// `false` removes the account from the rail and from polling.
@@ -539,6 +541,10 @@ pub struct AccountConfig {
     /// only what does not make their CLI renew a login.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_refresh: Option<bool>,
+    /// Codex only: after an unsuccessful official query, allow a read
+    /// from this profile's session files without contacting another service.
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub local_fallback: bool,
 }
 
 impl AccountConfig {
@@ -562,6 +568,7 @@ impl AccountConfig {
             exe: None,
             primary_scope: None,
             active_refresh: None,
+            local_fallback: true,
         }
     }
 
@@ -1189,7 +1196,7 @@ fn lenient_account(
             ));
             unsafe_default |= matches!(
                 key.as_str(),
-                "config_dir" | "exe" | "manual" | "enabled" | "active_refresh"
+                "config_dir" | "exe" | "manual" | "enabled" | "active_refresh" | "local_fallback"
             );
             table.remove(&key);
         }
@@ -2031,6 +2038,21 @@ mod tests {
         assert_eq!(expand_path("~/x", &unix), "/home/t/x");
         let none = |_: &str| None;
         assert_eq!(expand_path("~/x", &none), "~/x");
+    }
+
+    #[test]
+    fn local_fallback_can_be_disabled_and_reenabled_in_existing_settings() {
+        let text = "# keep\n[[accounts]]\nid = \"codex\"\nprovider = \"codex\"\ninitial = \"Cx\"\n";
+        let mut config = Config::from_toml(text).unwrap();
+        assert!(config.accounts[0].local_fallback);
+        config.accounts[0].local_fallback = false;
+        let disabled = config.update_toml_preserving(text).unwrap();
+        assert!(disabled.contains("local_fallback = false"));
+        assert_eq!(Config::from_toml(&disabled).unwrap(), config);
+        config.accounts[0].local_fallback = true;
+        let enabled = config.update_toml_preserving(&disabled).unwrap();
+        assert!(enabled.contains("# keep"));
+        assert_eq!(Config::from_toml(&enabled).unwrap(), config);
     }
 
     #[test]

@@ -177,13 +177,23 @@ Invoke-ClaudeProfile .claude-c
 | 공급자 | 공식 | 비공식 |
 |---|---|---|
 | Claude | 상태줄 스냅샷, 필요 시 `claude -p "/usage"` | OAuth 사용량 GET 후 CLI 캐시 |
-| Codex | `codex app-server` | WHAM 사용량 GET 후 rollout 로그 |
+| Codex | `codex app-server` 후 실패 시 이 PC의 세션 기록 | WHAM 사용량 GET 후 rollout 로그 |
 | Gemini (Antigravity) | `agy usage --json` | 미지원 |
 | Grok | `grok usage --json` 후 에이전트 과금 조회 | 과금 GET 후 CLI 로그 |
+
+`agy usage --json`이 `no quota summary is available for this account`를 반환하면 레일에는 **공유**, 상세 카드와 패널에는 **Enterprise 공유 한도 · 개인 사용량을 조회할 수 없습니다.**가 표시됩니다. 이전 개인 계정의 수치는 추천에서 제외됩니다. 조직의 공유 한도는 권한이 있는 관리자가 [Google Cloud의 Gemini Enterprise 사용량 화면](https://console.cloud.google.com/gemini-enterprise/usage-and-spending)에서 확인할 수 있습니다.
 
 기본 조회 간격은 10분, Gemini는 30분입니다. 계정별로 `poll_minutes`를 바꾸거나 `manual = true`로 조회를 끕니다. `config_dir`는 Claude, Codex, Grok에서 지원합니다. 수치가 있는 묶음 중 `primary_scope`로 지정한 묶음, 전체 묶음, 사용률이 가장 높은 묶음 순으로 표시합니다.
 
 레일과 `fetch`는 비공식 조회 간격을 공유합니다. 조회 제한이 걸리면 수동 새로고침도 기다립니다. 진단 시 `fetch --force`로 대기 시간을 건너뛸 수 있습니다. `[rail]`의 `autostart` 값을 바꾸면 Windows 시작 시 실행 설정을 적용합니다. 메뉴에서 바꾼 선택은 다음에 설정 값을 바꿀 때까지 유지됩니다.
+
+### Codex 조회와 로컬 기록
+
+기본 설정으로 [공식 App Server](https://learn.chatgpt.com/docs/app-server)의 `account/rateLimits/read`를 조회합니다. 설정에 지정한 실행 파일, PATH, 일반 설치 경로 순으로 확인한 뒤 Codex 데스크톱 앱의 `%LOCALAPPDATA%\OpenAI\Codex\bin\<버전별 폴더>\codex.exe`도 찾습니다. 데스크톱 앱 폴더에서는 Windows가 신뢰하는 OpenAI 서명을 검사합니다. 경로를 직접 지정했는데 그 파일을 사용할 수 없다면 **설정 → 계정 관리 → Codex → CLI 경로**를 비워 자동 탐색으로 돌아가세요.
+
+- 마지막 갱신일이 오래됐다는 이유만으로 조회를 중단하지 않습니다. 토큰 만료, 만료까지 5분 미만, 만료 시각 확인 불가를 구분합니다. 이 세 경우에도 공식 CLI가 로그인을 갱신하도록 허용하려면 **CLI 인증 갱신 허용**(`active_refresh = true`)을 켜세요. Burndeck이 직접 토큰을 갱신하지는 않습니다.
+- 기본 수집 경로(`source = "official"`)에서 수치를 얻지 못하면 같은 Codex 프로필의 세션 기록에서 마지막 한도와 측정 시각을 읽습니다. 추가 네트워크 요청은 없습니다. 상세 카드에 **로컬 기록**과 측정 시각이 표시됩니다. 다른 기기에서 쓴 양은 뒤늦게 반영될 수 있습니다. 한 프로필을 여러 계정이 번갈아 쓰면 이전 계정 기록이 남을 수 있으므로 계정별로 `config_dir`을 분리하세요.
+- **실패 시 로컬 기록 사용**(`local_fallback = false`로 끄기)은 기본 경로에만 적용됩니다. 공식 조회만 점검하려면 `.\burndeck.exe fetch --account codex --source official --json`을 사용하세요. `--source`를 생략하면 계정 설정의 대체 조회도 적용됩니다.
 
 ## 명령
 

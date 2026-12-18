@@ -80,7 +80,7 @@ pub struct LoginReport {
     pub present: bool,
     /// Expiry of the stored access token, when the store states it.
     pub token_expires_at: Option<EpochSecs>,
-    /// `token_expires_at` has passed (with the usual safety margin).
+    /// `token_expires_at` has passed. Codex reports its safety margin separately.
     pub token_expired: Option<bool>,
     /// Plan name when the store states it in the clear.
     pub plan: Option<String>,
@@ -341,12 +341,19 @@ fn codex_report(ctx: &Ctx) -> ProviderReport {
     let mut login = LoginReport::absent(None);
     login.present = stored.has_tokens;
     if stored.has_tokens {
-        login = login.with_expiry(stored.expires_at, ctx.now);
-        if stored.renewal_due(ctx.now) {
-            login.notes.push(
-                "CLI를 시작하면 로그인을 갱신할 수 있어 공식 경로를 건너뜁니다. codex를 한 번 실행하거나 active_refresh로 허용하세요."
-                    .to_string(),
-            );
+        login.token_expires_at = stored.expires_at;
+        login.token_expired = stored.expires_at.map(|t| t <= ctx.now);
+        if let Some(reason) = stored.renewal_reason(ctx.now) {
+            let note = match reason {
+                codex::RenewalReason::Expired => "저장된 Codex 토큰이 만료되었습니다.",
+                codex::RenewalReason::Expiring => "Codex 토큰 만료까지 5분이 채 남지 않았습니다.",
+                codex::RenewalReason::UnknownExpiry => {
+                    "Codex 토큰의 만료 시각을 확인할 수 없습니다."
+                }
+            };
+            login.notes.push(format!(
+                "{note} Codex에서 로그인을 갱신하거나 CLI 인증 갱신 허용(active_refresh)을 켜세요."
+            ));
         }
     } else if stored.api_key_only {
         login
@@ -603,6 +610,33 @@ mod tests {
         assert!(Config::default_for_detected(&report.detected())
             .accounts
             .is_empty());
+    }
+
+    #[test]
+    fn codex_doctor_distinguishes_expiry_from_precautionary_renewal() {
+        let m = Machine::new("codex-expiry");
+        for (exp, expired, hint) in [
+            (Some(NOW + 300), Some(false), ""),
+            (Some(NOW + 30), Some(false), "5분"),
+            (Some(NOW), Some(true), "만료되었습니다"),
+            (None, None, "확인할 수 없습니다"),
+        ] {
+            let token = util::fake_jwt(&json!({ "exp": exp }).to_string());
+            m.write(
+                "home/.codex/auth.json",
+                &json!({
+                    "tokens": { "access_token": token },
+                    "last_refresh": "2026-12-01T00:00:00Z"
+                })
+                .to_string(),
+            );
+            let report = codex_report(&m.ctx());
+            let login = &report.logins[0];
+            assert!(login.present);
+            assert_eq!(login.token_expired, expired);
+            assert_eq!(login.notes.is_empty(), hint.is_empty());
+            assert!(login.notes.join(" ").contains(hint));
+        }
     }
 
     #[test]

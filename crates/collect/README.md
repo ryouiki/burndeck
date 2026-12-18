@@ -19,7 +19,7 @@ state.apply(result, ctx.now);                    // burndeck-core takes it from 
 | `http` | One HTTPS GET over WinHTTP: static host, no redirects, no cookies, timeouts, size cap, allow-listed rate-limit headers |
 | `util` | Bounded file reads, JWT expiry, `first_json` for CLI output, `scan_lines_backward` for the tail of a large log |
 | `detect` | `detect(ctx)` → `Vec<Detected>` for `Config::default_for_detected`; `doctor(ctx)` → `DoctorReport`. Files and exe presence only: no network, no CLI started, no identities in the report |
-| `codex` | Codex: `app-server` (official), `wham/usage` then rollout log (unofficial) |
+| `codex` | Codex uses `app-server` with a local session fallback by default. The optional unofficial collector checks `wham/usage` then the rollout log. |
 | `claude` | Claude: statusline snapshot (`statusline_capture` writes it, `official` reads it), `claude -p "/usage"` only with `active_refresh` (official); `oauth/usage` then the CLI's cache block (unofficial). Also `auth_status` / `refresh_auth_status` for the login state and plan label |
 | `grok` | Grok: `grok usage --json`, then ACP `_x.ai/billing` over `grok agent stdio` (official); the CLI's billing endpoint, then the CLI's log (unofficial) |
 | `antigravity` | Gemini through the Antigravity CLI: `agy --log-file NUL usage --json` (official); no unofficial source |
@@ -48,6 +48,11 @@ clock or the process environment directly, so tests can point it at a temporary 
 The rail and CLI use `fetch_report(&collector(account.provider), account, ctx)`. Its
 `rate_limited` flag survives a usable fallback or an earlier error. The app reserves
 attempts before dispatch and persists the backoff alongside each local fingerprint.
+
+For Codex with `source = "official"`, `local_fallback` defaults to true. If the
+official result has no usable numbers, read the latest dated `token_count.rate_limits`
+from that profile without contacting WHAM. The reading keeps the event time and
+reports `method = "rollout"`. An explicit `fetch --source official` skips this step.
 
 What a collector returns:
 

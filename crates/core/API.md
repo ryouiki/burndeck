@@ -196,7 +196,7 @@ enum ThemePref { System, Dark, Light }
 enum Dock { Top /*default*/, Bottom, Left, Right, Free }             // .as_str() .parse()
 struct AccountConfig { id, provider, label, initial, source: SourcePref /*official*/, enabled /*true*/, manual /*false*/, active_refresh: Option<bool>,
                        config_dir: Option<String>, poll_minutes: Option<u32>, exe: Option<String>,
-                       primary_scope: Option<String> }
+                       primary_scope: Option<String>, local_fallback: bool /*true for the default Codex path*/ }
 struct UiState { density: Option<RailDensity>, dock: Option<Dock>, position: Option<Position>, ghost: Option<bool>, autostart: Option<bool> }
 enum ConfigError { NotFound, Io(io::Error), Parse(String), Invalid(Vec<String>) }   // Display is Korean
 ```

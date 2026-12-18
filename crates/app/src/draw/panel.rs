@@ -5,7 +5,7 @@ use burndeck_core::board::AccountView;
 use burndeck_core::{fmt, Trust};
 
 use super::glyph::{self, Icon};
-use super::hover::{pool_label, reset_text, value_text};
+use super::hover::{is_local_record, pool_label, reset_text, value_text};
 use super::model::{self, Texture};
 use super::parts::{self, Ink};
 use super::{rail, Scene, ViewState};
@@ -55,6 +55,26 @@ fn paint_queue_row(
             &ink.small(ink.p.amber),
         );
     }
+}
+
+/// Give the local sample's age priority on narrow panels. The full plan
+/// and exact timestamp are also shown on the hover card.
+fn account_subtitle(
+    account: &AccountView,
+    fits: impl Fn(&str) -> bool,
+) -> Option<std::borrow::Cow<'_, str>> {
+    let plan = account.plan.as_deref().filter(|p| !p.trim().is_empty());
+    if !is_local_record(account) {
+        return plan.map(Into::into);
+    }
+    let age = account.age.as_deref().unwrap_or(fmt::AGE_UNKNOWN);
+    if let Some(plan) = plan {
+        let full = format!("{plan} · 로컬 {age}");
+        if fits(&full) {
+            return Some(full.into());
+        }
+    }
+    Some(format!("로컬 {age}").into())
 }
 
 fn paint_table_row(
@@ -112,11 +132,23 @@ fn paint_table_row(
     );
     let name_style = ink.body(ink.p.fg);
     let mut name = row.name;
-    if let Some(plan) = account.plan.as_deref().filter(|p| !p.trim().is_empty()) {
-        canvas.text(plan, line(name, true), Align::Left, &small);
+    if let Some(note) = account_subtitle(account, |s| canvas.measure(s, &small).ceil() <= name.w) {
+        canvas.text(&note, line(name, true), Align::Left, &small);
         name = line(name, false);
     }
     canvas.text(&account.label, name, Align::Left, &name_style);
+
+    // Replace the unused gauges and reset time with the full explanation.
+    if account.has_shared_quota() {
+        let span = Rect::new(
+            row.short_bar.x,
+            row.name.y,
+            row.status.right() - row.short_bar.x,
+            row.name.h,
+        );
+        canvas.text(&account.status, span, Align::Left, &ink.small(ink.p.muted));
+        return;
+    }
 
     match &account.short {
         Some(short) => {
@@ -365,4 +397,29 @@ pub fn paint(canvas: &Canvas<'_>, scene: &Scene<'_>, l: &PanelLayout, state: &Vi
     }
 
     paint_footer(canvas, &ink, scene, l, state);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo::{self, Variant};
+
+    #[test]
+    fn local_source_and_age_survive_a_narrow_plan_column() {
+        let b = demo::board(Variant::Mockup);
+        let mut cx = b.account("codex").unwrap().clone();
+        cx.method = Some("rollout".into());
+        cx.age = Some("12분 전".into());
+        cx.plan = Some("Pro".into());
+        assert_eq!(
+            account_subtitle(&cx, |_| true).as_deref(),
+            Some("Pro · 로컬 12분 전")
+        );
+        assert_eq!(
+            account_subtitle(&cx, |_| false).as_deref(),
+            Some("로컬 12분 전")
+        );
+        cx.method = Some("app-server".into());
+        assert_eq!(account_subtitle(&cx, |_| true).as_deref(), Some("Pro"));
+    }
 }

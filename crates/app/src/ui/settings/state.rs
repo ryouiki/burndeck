@@ -26,6 +26,7 @@ pub enum Action {
     Source(SourcePref),
     Enabled,
     Active,
+    LocalFallback,
     Manual,
     Browse,
     Hook,
@@ -191,6 +192,7 @@ pub struct DoctorStatus<'a> {
 pub struct Health {
     pub logged: bool,
     pub expired: bool,
+    pub renewal: Option<codex::RenewalReason>,
     pub hook: bool,
     pub cli: bool,
 }
@@ -202,8 +204,10 @@ impl Health {
                 cli: true,
                 hook: a.id != "claude-b",
                 expired: false,
+                renewal: None,
             };
         };
+        let mut renewal = None;
         let (logged, expired) = match a.provider {
             Provider::Claude => {
                 let login = claude::stored_login(&claude::login_dir(a, ctx));
@@ -211,9 +215,10 @@ impl Health {
             }
             Provider::Codex => {
                 let login = codex::stored_login(&codex::codex_home(a, ctx));
+                renewal = login.renewal_reason(ctx.now);
                 (
                     login.has_tokens,
-                    login.expires_at.is_some_and(|t| t <= ctx.now),
+                    renewal == Some(codex::RenewalReason::Expired),
                 )
             }
             Provider::Gemini => (
@@ -236,6 +241,7 @@ impl Health {
         Self {
             logged,
             expired,
+            renewal,
             cli,
             hook: setup::statusline_connected(a, ctx),
         }
@@ -243,6 +249,8 @@ impl Health {
     pub fn tone(self, a: &AccountConfig, live: Option<Trust>) -> StatusTone {
         if a.manual {
             StatusTone::Muted
+        } else if self.renewal.is_some() && self.cli && self.logged {
+            StatusTone::Warn
         } else if !self.cli || !self.logged || live == Some(Trust::SignIn) {
             StatusTone::Error
         } else if self.expired || (a.provider == Provider::Claude && !self.hook) {
@@ -258,6 +266,13 @@ impl Health {
             return "CLI 없음".into();
         } else if !self.logged {
             return "로그인 필요".into();
+        } else if let Some(reason) = self.renewal {
+            return match reason {
+                codex::RenewalReason::Expired => "토큰 만료",
+                codex::RenewalReason::Expiring => "인증 갱신 필요 · 만료 임박",
+                codex::RenewalReason::UnknownExpiry => "만료 시각 미확인",
+            }
+            .into();
         } else if live == Some(Trust::SignIn) {
             return "로그인 필요 · 최근 조회 실패".into();
         }
@@ -411,10 +426,14 @@ impl State {
         let version = report.and_then(|v| v.version.as_deref()).unwrap_or("");
         let sign_in = self.report.is_some()
             && count > 0
-            && board
-                .accounts
-                .iter()
-                .any(|a| a.provider == provider && a.trust == Trust::SignIn);
+            && board.accounts.iter().any(|a| {
+                a.provider == provider
+                    && a.trust == Trust::SignIn
+                    && !a
+                        .last_error
+                        .as_ref()
+                        .is_some_and(|e| e.codex_renewal_pending(provider))
+            });
         let note = if sign_in {
             "로컬 자격은 있으나 최근 조회에서 로그인 필요 응답"
         } else if expired {

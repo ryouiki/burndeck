@@ -591,6 +591,14 @@ impl Worker {
             ) else {
                 let slot = &mut self.schedules[i];
                 slot.due = slot.due.max(self.ctx.now + MINUTE);
+                // Desktop upgrades can replace the versioned Codex binary
+                // while the rail is running, without touching config.toml.
+                // Rebind the schedule instead of deferring every future poll.
+                if account.provider == Provider::Codex
+                    && slot.fingerprint != Some(self.ctx.fingerprint(&account))
+                {
+                    self.shared.request_reload();
+                }
                 self.paths.log("fetch deferred");
                 continue;
             };

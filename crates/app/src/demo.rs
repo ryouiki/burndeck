@@ -407,6 +407,19 @@ fn sign_in_seed() -> Seed {
         .push(failed("codex", FetchError::sign_in("no credentials")));
     seed.states
         .push(failed("grok", FetchError::expired("token expired")));
+    // Signed in, but agy explicitly reports no personal quota summary.
+    if let Some(ent) = seed
+        .config
+        .accounts
+        .iter_mut()
+        .find(|a| a.id == "gemini-ent")
+    {
+        ent.manual = false;
+        seed.states.push(failed(
+            &ent.id,
+            FetchError::unsupported(burndeck_collect::antigravity::NO_QUOTA_SUMMARY_DETAIL),
+        ));
+    }
     seed
 }
 
@@ -613,6 +626,13 @@ mod tests {
         assert_eq!(cx.trust, Trust::SignIn);
         assert!(cx.long.is_none());
         assert_eq!(sign_in.account("grok").unwrap().caption_compact, "만료");
+        let ent = sign_in.account("gemini-ent").unwrap();
+        assert!(ent.has_shared_quota());
+        assert_eq!(ent.caption_compact, "공유");
+        assert_eq!(
+            ent.status,
+            "Enterprise 공유 한도 · 개인 사용량을 조회할 수 없습니다."
+        );
     }
 
     #[test]

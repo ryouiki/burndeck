@@ -5,7 +5,7 @@
 //! `0.0..=1.0`, durations are seconds, instants are UTC seconds formatted
 //! through the caller's [`LocalClock`].
 
-use crate::model::FetchErrorClass;
+use crate::model::{FetchError, FetchErrorClass, Provider};
 use crate::pace::Band;
 use crate::time::{self, EpochSecs, LocalClock};
 
@@ -35,6 +35,24 @@ pub const NO_LIMIT_INFO: &str = "한도 정보 없음";
 pub const NO_RESET_INFO: &str = "리셋 정보 없음";
 /// Exclusion reason of an account whose long window carries no usage number.
 pub const NO_USAGE_INFO: &str = "사용량 정보 없음";
+pub const ENTERPRISE_SHARED_QUOTA: &str = "Enterprise 공유 한도";
+pub const NO_PERSONAL_USAGE: &str = "개인 사용량을 조회할 수 없습니다.";
+
+/// Localised text only. A collector's raw detail must never reach the UI or CLI.
+pub fn fetch_error_reason(provider: Provider, error: &FetchError) -> String {
+    if error.is_shared_quota(provider) {
+        format!("{ENTERPRISE_SHARED_QUOTA}{SEP}{NO_PERSONAL_USAGE}")
+    } else if error.codex_renewal_pending(provider) {
+        if error.detail == FetchError::CODEX_EXPIRY_UNKNOWN {
+            "만료 시각 미확인".to_string()
+        } else {
+            "인증 갱신 필요".to_string()
+        }
+    } else {
+        error_reason(error.class).to_string()
+    }
+}
+
 /// Shown in place of an age when the reading is dated after "now" (the
 /// clock was wrong when it was taken).
 pub const AGE_UNKNOWN: &str = "시각 불명";

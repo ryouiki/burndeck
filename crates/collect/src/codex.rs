@@ -24,7 +24,7 @@ use burndeck_core::model::{
     FetchError, FetchErrorClass, Provider, Reading, SourceKind, UsageWindow, WindowKind,
 };
 use burndeck_core::normalize::{self, WEEK_MIN};
-use burndeck_core::time::{EpochSecs, DAY, MINUTE};
+use burndeck_core::time::{EpochSecs, MINUTE};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -47,12 +47,8 @@ const APP_SERVER_TIMEOUT: Duration = Duration::from_secs(15);
 /// is killed.
 const APP_SERVER_EXIT_GRACE: Duration = Duration::from_secs(3);
 
-/// The CLI renews a login whose access token is this close to its expiry.
+/// Allow for the CLI renewing a login this close to its expiry.
 const CLI_RENEWAL_MARGIN_SECS: i64 = 5 * MINUTE;
-/// The open-source CLI also renews a login that was last refreshed this
-/// long ago, before the token expires (token lifetime seen here: 10 days).
-/// Not observed on the probe machine; kept as the cautious assumption.
-const CLI_RENEWAL_AFTER_SECS: i64 = 8 * DAY;
 
 /// Main bucket id of the Codex plan limit.
 const MAIN_LIMIT_ID: &str = "codex";
@@ -121,21 +117,33 @@ pub struct StoredLogin {
     pub last_refresh: Option<EpochSecs>,
 }
 
+/// Reasons to ask for permission before starting the CLI.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenewalReason {
+    Expired,
+    Expiring,
+    UnknownExpiry,
+}
+
 impl StoredLogin {
-    /// True when starting the CLI now would probably make it renew its
-    /// login: the access token is (nearly) expired, or the login has not
-    /// been refreshed for [`CLI_RENEWAL_AFTER_SECS`].
-    pub fn renewal_due(&self, now: EpochSecs) -> bool {
+    /// An old `last_refresh` is not evidence that the token has expired.
+    /// Use the actual expiry when available, and let Codex manage its session.
+    pub fn renewal_reason(&self, now: EpochSecs) -> Option<RenewalReason> {
         if !self.has_tokens {
-            return false;
+            return None;
         }
-        let expiring = self
-            .expires_at
-            .is_none_or(|t| t.saturating_sub(now) < CLI_RENEWAL_MARGIN_SECS);
-        let stale = self
-            .last_refresh
-            .is_some_and(|t| now.saturating_sub(t) >= CLI_RENEWAL_AFTER_SECS);
-        expiring || stale
+        match self.expires_at {
+            Some(t) if t <= now => Some(RenewalReason::Expired),
+            Some(t) if t.saturating_sub(now) < CLI_RENEWAL_MARGIN_SECS => {
+                Some(RenewalReason::Expiring)
+            }
+            Some(_) => None,
+            None => Some(RenewalReason::UnknownExpiry),
+        }
+    }
+
+    pub fn renewal_due(&self, now: EpochSecs) -> bool {
+        self.renewal_reason(now).is_some()
     }
 }
 
@@ -170,19 +178,23 @@ pub fn stored_login(home: &Path) -> StoredLogin {
 /// Official collector: one `account/rateLimits/read` through a freshly
 /// started `codex app-server`, which is stopped again right away.
 ///
-/// The CLI does all authentication itself; this code never opens the token
-/// for that path. Because a CLI with a stale login renews it on start, the
-/// server is not started when [`StoredLogin::renewal_due`] says so, unless
-/// the account sets `active_refresh = true`.
+/// The CLI handles authentication and may refresh its own credentials.
+/// For expired, near-expiry or undated tokens, require `active_refresh`.
 pub fn official(account: &AccountConfig, ctx: &Ctx) -> Result<Reading, FetchError> {
     let Some(found) = exe::find(Provider::Codex, account.exe.as_deref(), ctx) else {
         return Err(FetchError::unsupported("codex executable not found"));
     };
     let home = codex_home(account, ctx);
-    if !account.active_refresh() && stored_login(&home).renewal_due(ctx.now) {
-        return Err(FetchError::expired(
-            "stored Codex login is due for renewal; run codex once",
-        ));
+    if !account.active_refresh() {
+        if let Some(reason) = stored_login(&home).renewal_reason(ctx.now) {
+            return Err(match reason {
+                RenewalReason::Expired => FetchError::expired("stored Codex access token expired"),
+                RenewalReason::Expiring => FetchError::sign_in(FetchError::CODEX_RENEWAL_REQUIRED),
+                RenewalReason::UnknownExpiry => {
+                    FetchError::sign_in(FetchError::CODEX_EXPIRY_UNKNOWN)
+                }
+            });
+        }
     }
 
     let mut cmd = Cmd::new(found.path)
@@ -568,7 +580,7 @@ fn unofficial_with(
     if ctx.children.cancelled() {
         return first;
     }
-    match rollout_usage(home) {
+    match rollout_usage(home, None) {
         Ok(reading) if reading.is_usable() => Ok(reading),
         _ => first,
     }
@@ -831,11 +843,14 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
 
-/// The newest rate-limit event of one rollout file (tail scan).
+/// The newest rate-limit event of one rollout file (tail scan). The automatic
+/// fallback requires a dated event at or before `latest` and keeps scanning
+/// past undated or future entries to find the most recent valid sample.
 fn last_rollout_event(
     file: &mut (impl Read + Seek),
     size: u64,
     max_scan: u64,
+    latest: Option<EpochSecs>,
 ) -> Option<RolloutEvent> {
     let mut found = None;
     util::scan_lines_backward(file, size, max_scan, &mut |line| {
@@ -844,7 +859,10 @@ fn last_rollout_event(
             return false;
         }
         // A partial line (Codex is writing) simply fails to parse.
-        found = std::str::from_utf8(line).ok().and_then(parse_rollout_line);
+        found = std::str::from_utf8(line)
+            .ok()
+            .and_then(parse_rollout_line)
+            .filter(|event| latest.is_none_or(|end| event.at.is_some_and(|t| t <= end)));
         found.is_some()
     });
     found
@@ -894,10 +912,18 @@ fn list_rollouts(sessions: &Path) -> Vec<RolloutFile> {
     files
 }
 
-/// The newest rate-limit snapshot found in the newest rollout files.
-/// `as_of` is the event's own timestamp (the file time when it has none):
-/// the value is only as fresh as the last Codex turn made on this machine.
-fn rollout_usage(home: &Path) -> Result<Reading, FetchError> {
+/// Read the configured profile's most recent dated usage event, without
+/// starting Codex or making a request. Never date it by the file's mtime.
+pub(crate) fn local_usage(account: &AccountConfig, ctx: &Ctx) -> Result<Reading, FetchError> {
+    let latest = ctx
+        .now
+        .saturating_add(burndeck_core::board::FUTURE_TOLERANCE_SECS);
+    rollout_usage(&codex_home(account, ctx), Some(latest))
+}
+
+/// The explicitly requested unofficial collector (`latest == None`) retains
+/// its legacy fallback to the file time for undated events.
+fn rollout_usage(home: &Path, latest: Option<EpochSecs>) -> Result<Reading, FetchError> {
     let sessions = home.join("sessions");
     if !sessions.is_dir() {
         return Err(FetchError::unsupported("no Codex sessions folder"));
@@ -916,7 +942,7 @@ fn rollout_usage(home: &Path) -> Result<Reading, FetchError> {
         let Ok(size) = file.metadata().map(|m| m.len()) else {
             continue;
         };
-        let Some(event) = last_rollout_event(&mut file, size, ROLLOUT_MAX_SCAN) else {
+        let Some(event) = last_rollout_event(&mut file, size, ROLLOUT_MAX_SCAN, latest) else {
             continue;
         };
         let at = event.at.unwrap_or(candidate.modified);
@@ -936,6 +962,7 @@ fn rollout_usage(home: &Path) -> Result<Reading, FetchError> {
 mod tests {
     use super::*;
     use burndeck_core::model::SourcePref;
+    use burndeck_core::time::DAY;
     use std::io::Cursor;
 
     const APP_SERVER: &str = include_str!("../tests/fixtures/codex.app-server.redacted.json");
@@ -1334,7 +1361,7 @@ mod tests {
     }
 
     #[test]
-    fn renewal_is_due_for_an_expiring_or_long_unrefreshed_login() {
+    fn renewal_gate_uses_expiry_not_the_age_of_the_login() {
         let fresh = StoredLogin {
             file_found: true,
             has_tokens: true,
@@ -1343,28 +1370,23 @@ mod tests {
             last_refresh: Some(NOW - 7 * DAY),
         };
         assert!(!fresh.renewal_due(NOW));
-        assert!(StoredLogin {
-            expires_at: Some(NOW + 60),
-            ..fresh
+        for (expires_at, expected) in [
+            (Some(NOW + 3 * 3600), None),
+            (Some(NOW + 5 * MINUTE), None),
+            (Some(NOW + 5 * MINUTE - 1), Some(RenewalReason::Expiring)),
+            (Some(NOW + 1), Some(RenewalReason::Expiring)),
+            (Some(NOW), Some(RenewalReason::Expired)),
+            (Some(NOW - DAY), Some(RenewalReason::Expired)),
+            (None, Some(RenewalReason::UnknownExpiry)),
+        ] {
+            let login = StoredLogin {
+                expires_at,
+                last_refresh: Some(NOW - 9 * DAY),
+                ..fresh
+            };
+            assert_eq!(login.renewal_reason(NOW), expected);
+            assert_eq!(login.renewal_due(NOW), expected.is_some());
         }
-        .renewal_due(NOW));
-        assert!(StoredLogin {
-            expires_at: Some(NOW - DAY),
-            ..fresh
-        }
-        .renewal_due(NOW));
-        assert!(StoredLogin {
-            last_refresh: Some(NOW - 8 * DAY),
-            ..fresh
-        }
-        .renewal_due(NOW));
-        // An unreadable expiry cannot establish validity.
-        assert!(StoredLogin {
-            expires_at: None,
-            last_refresh: None,
-            ..fresh
-        }
-        .renewal_due(NOW));
         assert!(!StoredLogin::default().renewal_due(NOW));
     }
 
@@ -1380,6 +1402,14 @@ mod tests {
 
         let e = official(&account, &home.ctx()).unwrap_err();
         assert_eq!(e.class, FetchErrorClass::Expired);
+
+        home.auth(NOW + 60, "2026-12-07T00:00:00Z");
+        let e = official(&account, &home.ctx()).unwrap_err();
+        assert_eq!(e, FetchError::sign_in(FetchError::CODEX_RENEWAL_REQUIRED));
+
+        home.write("auth.json", r#"{"tokens":{"access_token":"opaque"}}"#);
+        let e = official(&account, &home.ctx()).unwrap_err();
+        assert_eq!(e, FetchError::sign_in(FetchError::CODEX_EXPIRY_UNKNOWN));
 
         account.exe = Some(
             home.0
@@ -1645,10 +1675,10 @@ mod tests {
             "{\"type\":\"event_msg\",\"payload\":{\"type\":\"token_count\",\"rate_limits\":{\"prim",
         );
         let event =
-            last_rollout_event(&mut Cursor::new(&text), text.len() as u64, u64::MAX).unwrap();
+            last_rollout_event(&mut Cursor::new(&text), text.len() as u64, u64::MAX, None).unwrap();
         assert_eq!(event.rate_limits["primary"]["used_percent"], 4);
         assert_eq!(
-            last_rollout_event(&mut Cursor::new("nothing\n"), 8, u64::MAX),
+            last_rollout_event(&mut Cursor::new("nothing\n"), 8, u64::MAX, None),
             None
         );
     }
@@ -1656,7 +1686,7 @@ mod tests {
     #[test]
     fn rollout_scrape_picks_the_newest_event_among_recent_files() {
         let home = TempHome::new("rollout");
-        let e = rollout_usage(&home.0).unwrap_err();
+        let e = rollout_usage(&home.0, None).unwrap_err();
         assert_eq!(e.class, FetchErrorClass::Unsupported);
 
         // Date folders say nothing about recency; the event time decides.
@@ -1681,9 +1711,42 @@ mod tests {
             &rollout_line(99, "2026-12-17T00:00:00Z"),
         );
 
-        let reading = rollout_usage(&home.0).unwrap();
+        let reading = rollout_usage(&home.0, None).unwrap();
         assert_eq!(reading.windows[0].used, Some(0.04));
         assert_eq!(reading.as_of, 1_797_415_200);
+    }
+
+    #[test]
+    fn local_fallback_uses_the_profile_and_only_dated_samples() {
+        let home = TempHome::new("local-fallback");
+        let ctx = home.ctx();
+        let mut account = AccountConfig::new("codex", Provider::Codex, "Codex", "Cx");
+        account.config_dir = Some(home.0.to_string_lossy().into_owned());
+        let path = "sessions/2026/12/17/rollout-test.jsonl";
+        let mut undated = fixture(ROLLOUT);
+        undated.as_object_mut().unwrap().remove("timestamp");
+        let invalid = [
+            rollout_line(70, "2026-12-17T17:05:01Z"),
+            rollout_line(80, "unknown"),
+            undated.to_string(),
+        ]
+        .join("\n");
+        home.write(path, &invalid);
+        assert!(local_usage(&account, &ctx).is_err());
+        assert!(
+            rollout_usage(&home.0, None).is_ok(),
+            "explicit unofficial mode still permits mtime"
+        );
+
+        let valid = rollout_line(9, "2026-12-17T16:30:00Z");
+        home.write(path, &format!("{valid}\n{invalid}"));
+        let reading = local_usage(&account, &ctx).unwrap();
+        assert_eq!(reading.method, METHOD_ROLLOUT);
+        assert_eq!(reading.as_of, NOW - 30 * MINUTE);
+        assert_eq!(reading.windows[0].used, Some(0.09));
+
+        account.config_dir = None;
+        assert!(local_usage(&account, &ctx).is_err());
     }
 
     #[test]
@@ -1732,7 +1795,7 @@ mod tests {
     fn codex_rollout_live() {
         let ctx = Ctx::from_system(std::env::temp_dir().join("burndeck-live-test"));
         let started = Instant::now();
-        let result = rollout_usage(&default_home(&ctx));
+        let result = rollout_usage(&default_home(&ctx), None);
         println!("rollout scrape took {} ms", started.elapsed().as_millis());
         print_result(&result);
         if let Ok(reading) = &result {

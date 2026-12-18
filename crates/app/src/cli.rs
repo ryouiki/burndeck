@@ -86,6 +86,7 @@ pub const USAGE: &str = "\
   burndeck doctor                CLI 설치, 로그인과 Claude 스냅샷 점검
   burndeck fetch [--account <id>] [--source official|unofficial] [--json] [--force]
                                  계정별 사용량을 한 번 조회 (--force로 대기 시간 무시)
+                                 --source official로 Codex 로컬 대체 조회 없이 진단
   burndeck statusline --account <id> [--chain \"<명령>\"]
                                  Claude 상태줄 입력 저장 및 출력
   burndeck claude-setup --config-dir <폴더> --account <id> [--apply]

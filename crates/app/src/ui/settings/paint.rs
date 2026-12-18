@@ -406,6 +406,7 @@ impl Painter<'_, '_> {
         let a = &d.account;
         let health = s.health[s.selected];
         let claude = a.provider == Provider::Claude;
+        let codex = a.provider == Provider::Codex;
         let gemini = a.provider == Provider::Gemini;
         self.card(r(390., 15., 392., 70.));
         let view = s.live_account(s.selected, board);
@@ -533,7 +534,11 @@ impl Painter<'_, '_> {
         }
         self.switch(
             r(390., 300., 170., 27.),
-            "자동 최신 조회",
+            if codex {
+                "CLI 인증 갱신 허용"
+            } else {
+                "자동 최신 조회"
+            },
             a.active_refresh(),
             Action::Active,
         );
@@ -549,6 +554,12 @@ impl Painter<'_, '_> {
             392.,
             if a.manual {
                 "수동 표시 중에는 이 계정을 자동으로 조회하지 않습니다"
+            } else if codex && a.source == SourcePref::Official {
+                if a.local_fallback {
+                    "공식 조회 실패 시 이 프로필의 마지막 기록과 시각을 표시합니다"
+                } else {
+                    "공식 CLI에서만 조회합니다. 만료 직전에는 인증 갱신이 필요합니다"
+                }
             } else {
                 "공식 CLI로 최신 값을 조회 (CLI가 로그인을 갱신할 수 있음)"
             },
@@ -603,6 +614,13 @@ impl Painter<'_, '_> {
                     Field::Email,
                     r(404., 468., 203., 32.),
                     "선택 · 다중 계정 시 권장",
+                );
+            } else if codex && a.source == SourcePref::Official {
+                self.switch(
+                    r(404., 468., 198., 32.),
+                    "실패 시 로컬 기록 사용",
+                    a.local_fallback,
+                    Action::LocalFallback,
                 );
             } else if gemini {
                 self.text(

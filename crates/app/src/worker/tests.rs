@@ -147,6 +147,31 @@ fn invalid_reload_keeps_the_last_board_then_recovers_without_echoing_input() {
 }
 
 #[test]
+fn codex_runtime_change_reloads_the_schedule_without_a_settings_edit() {
+    let home = crate::test_dir("codex-runtime");
+    let paths = Paths::in_folder(&home);
+    let ctx = isolated(&paths);
+    let mut a = account(Provider::Codex, SourcePref::Official);
+    let path = home.join("codex.exe");
+    a.exe = Some(path.to_string_lossy().into_owned());
+    Config {
+        accounts: vec![a.clone()],
+        ..Default::default()
+    }
+    .save(&paths.config)
+    .unwrap();
+    let mut worker = Worker::prepare(paths, ctx.clone());
+    // Simulate a slot bound to the old runtime. Reservation must prevent
+    // launching the new executable until the profile has been rebound.
+    worker.schedules[0].fingerprint = Some(ctx.fingerprint(&a).wrapping_add(1));
+    worker.round(true);
+    assert_eq!(worker.shared.wait(Duration::ZERO), Wake::Reload);
+    worker.reload_now(ctx.now);
+    assert_eq!(worker.schedules[0].fingerprint, Some(ctx.fingerprint(&a)));
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn passive_snapshot_round_saves_once_and_restart_restores_the_board() {
     let home = crate::test_dir("round");
     let paths = Paths::in_folder(&home);
