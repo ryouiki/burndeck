@@ -17,16 +17,29 @@ pub enum View {
     Hover,
     /// The expanded panel.
     Panel,
+    Settings,
+    SettingsDisplay,
+    RailSlim,
 }
 
 impl View {
-    pub const ALL: [View; 3] = [View::Rail, View::Hover, View::Panel];
+    pub const ALL: [View; 6] = [
+        View::Rail,
+        View::Hover,
+        View::Panel,
+        View::Settings,
+        View::SettingsDisplay,
+        View::RailSlim,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
             View::Rail => "rail",
             View::Hover => "hover",
             View::Panel => "panel",
+            View::Settings => "settings",
+            View::SettingsDisplay => "settings-display",
+            View::RailSlim => "rail-slim",
         }
     }
 
@@ -105,7 +118,21 @@ pub fn wallpaper(x: u32, y: u32) -> Color {
 
 /// Render `request` into a bitmap.
 pub fn render(gfx: &Gfx, request: &Request<'_>) -> Result<Bitmap> {
+    render_with_display(gfx, request, Default::default())
+}
+
+/// Render a settings preview using the same display preferences as the rail.
+pub fn render_with_display(
+    gfx: &Gfx,
+    request: &Request<'_>,
+    display: layout::DisplayPrefs,
+) -> Result<Bitmap> {
+    let mut display = display;
+    if request.view == View::RailSlim {
+        display.density = burndeck_core::RailDensity::Slim;
+    }
     let scene = Scene {
+        display,
         board: request.board,
         clock: request.clock,
         next_poll: request.next_poll,
@@ -121,7 +148,14 @@ pub fn render(gfx: &Gfx, request: &Request<'_>) -> Result<Bitmap> {
         ghost: request.ghost,
     };
     let bitmap = match request.view {
-        View::Rail => draw::rail_surface(gfx, &scene, request.scale, &state)?
+        View::Settings | View::SettingsDisplay => crate::ui::settings::render(
+            gfx,
+            &scene,
+            request.scale,
+            request.view == View::SettingsDisplay,
+            hover,
+        )?,
+        View::Rail | View::RailSlim => draw::rail_surface(gfx, &scene, request.scale, &state)?
             .0
             .to_bitmap(),
         View::Panel => draw::panel_surface(gfx, &scene, request.scale, &state)?
@@ -151,9 +185,10 @@ pub fn render(gfx: &Gfx, request: &Request<'_>) -> Result<Bitmap> {
             let left = dx.min(0);
             let right = (dx + card.width() as i32).max(rail.width() as i32);
             let bottom = (dy + card.height() as i32).max(rail.height() as i32);
-            let mut sheet = Bitmap::new((right - left) as u32, bottom as u32);
-            sheet.blit_over(&card.to_bitmap(), dx - left, dy);
-            sheet.blit_over(&rail.to_bitmap(), -left, 0);
+            let top = dy.min(0);
+            let mut sheet = Bitmap::new((right - left) as u32, (bottom - top) as u32);
+            sheet.blit_over(&card.to_bitmap(), dx - left, dy - top);
+            sheet.blit_over(&rail.to_bitmap(), -left, -top);
             sheet
         }
     };
@@ -253,6 +288,42 @@ mod tests {
                     assert!(below > 0 && below < 128, "{what}: shadow alpha {below}");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn idle_opacity_and_display_modes_reach_the_rendered_surfaces() {
+        use burndeck_core::{Dock, MetricDisplay, RailCaption, RailDensity};
+        let gfx = Gfx::new().unwrap();
+        let board = crate::demo::board(crate::demo::Variant::Mockup);
+        let mut scene = Scene {
+            display: Default::default(),
+            board: &board,
+            clock: crate::demo::CLOCK,
+            next_poll: None,
+            refreshing: false,
+            retry_minutes: None,
+            palette: Palette::get(ThemeKind::Dark),
+        };
+        let state = ViewState::default();
+        for (density, side, opacity) in [
+            (RailDensity::Standard, Some(Dock::Right), 60),
+            (RailDensity::Slim, None, 73),
+            (RailDensity::Capsule, Some(Dock::Left), 100),
+        ] {
+            scene.display.density = density;
+            scene.display.side = side;
+            scene.display.idle_opacity = opacity;
+            scene.display.metric = MetricDisplay::Remaining;
+            scene.display.caption = RailCaption::Percent;
+            scene.display.show_rank_badges = false;
+            let (surface, l) = draw::rail_surface(&gfx, &scene, 1.0, &state).unwrap();
+            let plain = alpha(&surface.to_bitmap(), l.body.x + 4.0, l.body.cy());
+            assert!((plain as f32 - opacity as f32 * 2.55).abs() < 1.1);
+            draw::panel_surface(&gfx, &scene, 1.0, &state).unwrap();
+            draw::hover_surface(&gfx, &scene, 1, 1.0, HoverHit::None)
+                .unwrap()
+                .unwrap();
         }
     }
 
@@ -357,6 +428,7 @@ mod tests {
         let gfx = Gfx::new().unwrap();
         let board = crate::demo::board(crate::demo::Variant::Mockup);
         let scene = Scene {
+            display: Default::default(),
             board: &board,
             clock: crate::demo::CLOCK,
             next_poll: None,
@@ -432,6 +504,7 @@ mod tests {
             &demo::CLOCK,
         );
         let scene = Scene {
+            display: Default::default(),
             board: &board,
             clock: demo::CLOCK,
             next_poll: Some(demo::NOW + 60),

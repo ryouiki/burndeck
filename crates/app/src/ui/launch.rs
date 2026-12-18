@@ -78,7 +78,7 @@ pub fn spawn_demo_feeder(shared: Shared) -> std::io::Result<JoinHandle<()>> {
             let wait = Duration::from_secs(wait.clamp(1, 3600) as u64);
             match shared.wait(wait) {
                 Wake::Shutdown => break,
-                Wake::Minute => continue,
+                Wake::Reload | Wake::Minute => continue,
                 Wake::Refresh | Wake::Timeout => {
                     shared.update(|m| m.refreshing = true);
                     std::thread::sleep(DEMO_FETCH);
@@ -110,9 +110,10 @@ pub fn run(demo: Option<Variant>) -> Result<(), String> {
     };
 
     let options = Options {
+        is_demo: demo.is_some(),
         class: RAIL_CLASS.to_string(),
         config_path: paths.config.clone(),
-        state_path: Some(paths.state_file(demo.is_some())),
+        state_path: demo.is_none().then(|| paths.state_file(false)),
         log_path: worker.as_ref().map(|_| paths.log_file()),
         tray: true,
         appbar: true,

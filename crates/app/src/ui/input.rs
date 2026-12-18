@@ -21,11 +21,12 @@ impl App {
 
     /// True when a client-area point is on the rail strip (the whole
     /// collapsed rail, or the header of the panel).
-    fn on_strip(&self, y: i32) -> bool {
-        self.view.as_ref().is_some_and(|view| {
-            let strip = view.rail().body;
-            let py = y as f32 + view.body().y;
-            py >= strip.y && py < strip.bottom()
+    fn on_strip(&self, x: i32, y: i32) -> bool {
+        self.view.as_ref().is_some_and(|view| match view {
+            super::View::Rail(_) => true,
+            super::View::Panel(panel) => {
+                panel.on_strip(x as f32 + panel.body.x, y as f32 + panel.body.y)
+            }
         })
     }
 
@@ -98,7 +99,7 @@ impl App {
             start: win::client_to_screen(hwnd, x, y),
             grab: (x, y),
             hit: self.hit_at(x, y),
-            header: self.on_strip(y),
+            header: self.on_strip(x, y),
             dragging: false,
         });
         win::set_capture(hwnd);
@@ -180,6 +181,7 @@ impl App {
     }
 
     fn finish_drag(&mut self) {
+        self.reseat();
         self.stored.ui.dock = Some(self.dock);
         self.stored.ui.position = Some(burndeck_core::Position {
             x: self.anchor.0,
@@ -234,7 +236,7 @@ impl App {
             Hit::FooterButton(FooterButton::Refresh) => self.refresh(),
             Hit::FooterButton(FooterButton::Pin) => self.toggle_pin(),
             Hit::FooterButton(FooterButton::Ghost) => self.set_ghost(!self.ghost),
-            Hit::FooterButton(FooterButton::Settings) => self.open_config(),
+            Hit::FooterButton(FooterButton::Settings) => self.open_settings(None),
             Hit::Body | Hit::Capsule | Hit::Ring(_) => {
                 if !self.expanded {
                     self.expand();
@@ -329,13 +331,14 @@ impl App {
                 let (x, y) = m.point();
                 match hit_at(self, x, y) {
                     HoverHit::Refresh => {
-                        if self
+                        if let Some(account) = self
                             .card_for
                             .and_then(|i| self.board.accounts.get(i))
-                            .is_some_and(|a| a.trust == burndeck_core::Trust::Manual)
+                            .filter(|a| a.trust == burndeck_core::Trust::Manual)
                         {
-                            self.open_config();
-                        } else if !self.refreshing {
+                            let id = account.id.clone();
+                            self.open_settings(Some(&id));
+                        } else if !self.refreshing && self.retry_minutes.is_none() {
                             self.refresh();
                         }
                     }

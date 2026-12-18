@@ -161,7 +161,7 @@ impl Layer {
             let _ = ShowWindow(self.body, command);
         }
         if visible {
-            self.stack(false);
+            self.stack(true);
         }
     }
 

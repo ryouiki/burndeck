@@ -44,3 +44,5 @@ target-*/
 **/data/autostart.json
 settings.json.bak
 settings.json.bak.[0-9]*
+config.toml.bak
+**/config/config.toml.bak

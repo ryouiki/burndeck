@@ -7,6 +7,7 @@
 //! loop {
 //!   match shared.wait(until_next_poll) {               shared.request_refresh()   // menu, footer, card
 //!     Wake::Shutdown => break,                         shared.shutdown()          // on exit
+//!     Wake::Reload => reload_now(),                 shared.request_reload()     // settings saved
 //!     Wake::Minute => check_config(),                  shared.minute_tick()       // UI timer
 //!     Wake::Refresh | Wake::Timeout => {
 //!       shared.update(|m| m.refreshing = true);
@@ -73,6 +74,11 @@ pub fn system_millis() -> i64 {
 #[derive(Debug, Clone, Default)]
 pub struct Model {
     pub config: Config,
+    /// Show a settings save immediately while the collector finishes its
+    /// current round using the previous config and matching schedules.
+    pub(crate) pending_config: Option<Config>,
+    pub(crate) removed_accounts: Vec<(String, burndeck_core::Provider)>,
+    pub(crate) logins: Vec<(String, burndeck_core::Provider)>,
     /// A fixed, safe message. Parser diagnostics can contain user text.
     pub config_problem: Option<&'static str>,
     /// One state per account that has been tried; matched to the config by
@@ -94,6 +100,23 @@ pub struct Model {
 }
 
 impl Model {
+    pub(crate) fn invalidate_login(&mut self, id: String, provider: burndeck_core::Provider) {
+        self.logins.push((id, provider));
+        self.hide_previous_logins();
+    }
+
+    // Also mask a reload that was already in progress when login completed.
+    pub(crate) fn hide_previous_logins(&mut self) {
+        for (id, _) in &self.logins {
+            self.states.retain(|state| state.id != *id);
+            self.history.retain_accounts(|other| other != id);
+        }
+    }
+
+    pub(crate) fn displayed_config(&self) -> &Config {
+        self.pending_config.as_ref().unwrap_or(&self.config)
+    }
+
     pub fn new(config: Config, states: Vec<AccountState>, history: History) -> Model {
         Model {
             config,
@@ -165,6 +188,8 @@ pub struct Snapshot {
 /// Why [`Shared::wait`] returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wake {
+    /// Settings saved, bypass the timestamp check.
+    Reload,
     /// The UI's minute timer fired. Check the file and the wall clock.
     Minute,
     /// The user asked for fresh numbers.
@@ -177,6 +202,7 @@ pub enum Wake {
 
 #[derive(Default)]
 struct Signals {
+    reload: bool,
     minute: bool,
     refresh: bool,
     shutdown: bool,
@@ -255,6 +281,9 @@ impl Shared {
             if signals.shutdown {
                 return Wake::Shutdown;
             }
+            if std::mem::take(&mut signals.reload) {
+                return Wake::Reload;
+            }
             if std::mem::take(&mut signals.minute) {
                 return Wake::Minute;
             }
@@ -281,6 +310,10 @@ impl Shared {
         lock(&self.inner.signals).shutdown
     }
 
+    pub fn has_pending_reload(&self) -> bool {
+        lock(&self.inner.signals).reload
+    }
+
     pub(crate) fn children(&self) -> Children {
         self.inner.children.clone()
     }
@@ -299,6 +332,11 @@ impl Shared {
         });
         lock(&self.inner.signals).refresh = true;
         self.inner.signalled.notify_all();
+    }
+
+    pub fn request_reload(&self) {
+        lock(&self.inner.signals).reload = true;
+        self.inner.signalled.notify_one();
     }
 
     pub(crate) fn minute_tick(&self) {
@@ -341,9 +379,35 @@ impl Shared {
         let model = lock(&self.inner.model);
         let now = model.time.now(system_millis);
         let clock = model.clock.unwrap_or(system_clock);
+        let config = model.displayed_config();
+        // Never show the old profile's sample while an alias is being rebound.
+        let filtered = model.pending_config.as_ref().map(|_| {
+            model
+                .states
+                .iter()
+                .filter(|s| {
+                    model
+                        .config
+                        .account(&s.id)
+                        .zip(config.account(&s.id))
+                        .is_some_and(|(a, b)| {
+                            a.provider == b.provider
+                                && a.config_dir == b.config_dir
+                                && a.exe == b.exe
+                        })
+                })
+                .cloned()
+                .collect::<Vec<_>>()
+        });
         Snapshot {
             config_problem: model.config_problem,
-            board: build_board(&model.config, &model.states, &model.history, now, &clock),
+            board: build_board(
+                config,
+                filtered.as_deref().unwrap_or(&model.states),
+                &model.history,
+                now,
+                &clock,
+            ),
             clock,
             next_poll: model.next_refresh,
             refreshing: model.refreshing,
@@ -450,10 +514,14 @@ mod tests {
         shared.request_refresh();
         shared.minute_tick();
         shared.minute_tick();
+        shared.request_reload();
+        shared.request_reload();
+        assert_eq!(shared.wait(Duration::ZERO), Wake::Reload);
         assert_eq!(shared.wait(Duration::ZERO), Wake::Minute);
         assert_eq!(shared.wait(Duration::from_secs(60)), Wake::Refresh);
         assert_eq!(shared.wait(Duration::ZERO), Wake::Timeout, "one refresh");
         shared.request_refresh();
+        shared.request_reload();
         shared.shutdown();
         assert!(shared.children().cancelled());
         assert!(shared.is_shutting_down());

@@ -167,16 +167,17 @@ impl Run<'_> {
         active: bool,
         pinned: bool,
     ) -> Result<Bitmap, String> {
-        let (board, clock, next_poll, theme, scale) = self.app(|app| {
+        let (board, clock, next_poll, theme, scale, display) = self.app(|app| {
             (
                 app.board().clone(),
                 app.clock(),
                 app.next_poll(),
                 app.theme(),
                 app.scale(),
+                app.display(),
             )
         })?;
-        render::render(
+        render::render_with_display(
             &self.gfx,
             &Request {
                 board: &board,
@@ -191,21 +192,24 @@ impl Run<'_> {
                 ghost: false,
                 backdrop: Backdrop::None,
             },
+            display,
         )
         .map_err(|e| e.to_string())
     }
 
     fn offscreen_card(&self) -> Result<Bitmap, String> {
-        let (board, clock, next_poll, theme, scale) = self.app(|app| {
+        let (board, clock, next_poll, theme, scale, display) = self.app(|app| {
             (
                 app.board().clone(),
                 app.clock(),
                 app.next_poll(),
                 app.theme(),
                 app.scale(),
+                app.display(),
             )
         })?;
         let scene = Scene {
+            display,
             board: &board,
             clock,
             next_poll,
@@ -254,6 +258,16 @@ impl Run<'_> {
         );
         let expected = self.offscreen(View::Rail, Some(hovered), true)?;
         self.compare("the hovered rail", rail.as_ref(), &expected);
+        self.check(
+            "the card action is a compact header icon",
+            self.app(|app| {
+                app.card_layout.as_ref().is_some_and(|l| {
+                    l.refresh_button.x >= l.header.right()
+                        && (l.refresh_button.w - 24. * l.scale).abs() <= 0.5
+                        && l.refresh_button.bottom() <= l.details.y + 1.
+                })
+            })?,
+        );
         let expected = self.offscreen_card()?;
         self.compare("the hover card", card.as_ref(), &expected);
         let (card_body, _, card_visible) = self.app(|app| app.card_layer().placement())?;
@@ -493,6 +507,14 @@ impl Run<'_> {
             show != 0 && self.visible()?,
         );
 
+        // The end of an ignored overlay notification must not redraw the rail.
+        self.app(|app| app.take_frames())?;
+        self.send(WM_APPBAR, win::ABN_FULLSCREENAPP, 0)?;
+        self.check(
+            "an unmatched fullscreen exit leaves the rail untouched",
+            self.visible()? && self.app(|app| app.take_frames().is_empty())?,
+        );
+
         // A full-screen application comes and goes (appbar notification).
         self.send(WM_APPBAR, win::ABN_FULLSCREENAPP, 1)?;
         self.check(
@@ -631,6 +653,7 @@ pub fn self_test(dir: &Path, variant: Variant) -> Result<(String, bool), String>
     let shared = Shared::new(demo_model(variant, true));
     let feeder = spawn_demo_feeder(shared.clone()).map_err(|e| e.to_string())?;
     let options = Options {
+        is_demo: true,
         class: CLASS.to_string(),
         config_path: dir.join("config.toml"),
         state_path: Some(state_file.clone()),
@@ -718,6 +741,7 @@ mod tests {
         let shared = Shared::new(demo_model(Variant::Ten, true));
         let host = App::create_hidden(
             Options {
+                is_demo: true,
                 class: "burndeck.hidden.test".into(),
                 config_path: Default::default(),
                 state_path: None,
@@ -781,6 +805,35 @@ mod tests {
             }
         });
         assert!(shared.is_shutting_down());
+        host.pump(false);
+    }
+
+    #[test]
+    fn settings_edits_reconcile_density_theme_and_fullscreen() {
+        use burndeck_core::{RailDensity, ThemePref};
+        let (host, shared, _) = hidden();
+        host.with(|app| {
+            app.cycle_density();
+            assert_eq!(app.display().density, RailDensity::Slim);
+            app.fullscreen = true;
+            assert!(!app.should_show());
+            shared.update(|m| {
+                m.config.rail.theme = ThemePref::Light;
+                m.config.rail.hide_in_fullscreen = false;
+                m.config.rail.density = RailDensity::Capsule;
+            });
+            app.refresh_board();
+            assert!(app.should_show());
+            assert_eq!(app.theme, ThemeKind::Dark);
+            assert_eq!(app.stored.ui.density, None);
+            assert_eq!(app.display().density, RailDensity::Capsule);
+            assert!(app.strip_layout().cells.is_empty());
+            app.set_theme_override(None);
+            app.sync();
+            assert_eq!(app.theme, ThemeKind::Light);
+            app.quit();
+        })
+        .unwrap();
         host.pump(false);
     }
 

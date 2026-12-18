@@ -6,8 +6,9 @@ use std::rc::{Rc, Weak};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{
-    GetLastError, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
+    GetLastError, BOOL, ERROR_CLASS_ALREADY_EXISTS, HWND, LPARAM, LRESULT, POINT, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_TRANSITIONS_FORCEDISABLED};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -216,10 +217,38 @@ impl<H: Handler + 'static> Host<H> {
                 if is_input && !input {
                     continue;
                 }
+                if self.edit_shortcut(&message) {
+                    continue;
+                }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
         }
+    }
+
+    fn edit_shortcut(&self, message: &MSG) -> bool {
+        if message.message != msg::KEYDOWN
+            || !matches!(
+                message.wParam.0,
+                msg::VK_ESCAPE | msg::VK_TAB | msg::VK_RETURN
+            )
+            || !super::options::accepts_shortcuts(message.hwnd)
+        {
+            return false;
+        }
+        // SAFETY: send only key values from our own EDIT to its attached
+        // parent, before TranslateMessage can generate an unwanted WM_CHAR.
+        unsafe {
+            let Ok(parent) = windows::Win32::UI::WindowsAndMessaging::GetParent(message.hwnd)
+            else {
+                return false;
+            };
+            if !self.dispatch.attached.borrow().contains(&parent) {
+                return false;
+            }
+            SendMessageW(parent, msg::KEYDOWN, message.wParam, message.lParam);
+        }
+        true
     }
 
     /// Process messages until `post_quit`.
@@ -229,6 +258,9 @@ impl<H: Handler + 'static> Host<H> {
         unsafe {
             let mut message = MSG::default();
             while GetMessageW(&mut message, None, 0, 0).0 > 0 {
+                if self.edit_shortcut(&message) {
+                    continue;
+                }
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
@@ -285,6 +317,13 @@ unsafe extern "system" fn window_proc(
             return LRESULT(0);
         }
         Err(_) => {
+            // Native folder/confirmation dialogs may run a nested pump
+            // while App is borrowed. Preserve private wake-ups (including
+            // login completion) without retaining pointers from OS messages.
+            if (msg::USER..=msg::USER + 3).contains(&id) {
+                dispatch.deferred.borrow_mut().push_back(message);
+                return LRESULT(0);
+            }
             if RESYNC.contains(&id) {
                 let _ = PostMessageW(hwnd, msg::SYNC, WPARAM(0), LPARAM(0));
             }
@@ -385,10 +424,10 @@ pub(super) fn create_popup(
     if click_through {
         ex_style |= WS_EX_TRANSPARENT;
     }
-    // SAFETY: the strings outlive the call.
+    // SAFETY: the strings outlive window creation and DWM copies the local BOOL.
     unsafe {
         let instance = GetModuleHandleW(None)?;
-        CreateWindowExW(
+        let hwnd = CreateWindowExW(
             ex_style,
             PCWSTR(class_name.as_ptr()),
             PCWSTR(title.as_ptr()),
@@ -401,7 +440,15 @@ pub(super) fn create_popup(
             None,
             instance,
             None,
-        )
+        )?;
+        let disabled = BOOL(1);
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_TRANSITIONS_FORCEDISABLED,
+            std::ptr::addr_of!(disabled).cast(),
+            std::mem::size_of::<BOOL>() as u32,
+        );
+        Ok(hwnd)
     }
 }
 

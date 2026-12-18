@@ -21,47 +21,50 @@ fn reconcile(paths: &Paths, requested: bool, change: impl FnOnce(bool) -> bool) 
 
 pub(super) fn apply(paths: &Paths, requested: bool) {
     reconcile(paths, requested, |enabled| {
-        let Ok(exe) = std::env::current_exe() else {
-            return false;
-        };
-        let command = format!("\"{}\"", exe.display());
-        if win::autostart_enabled(AUTOSTART_NAME) {
-            // Only this installation may remove its registration.
-            if !registered_here(&command) {
-                return false;
-            }
-            enabled || win::set_autostart(AUTOSTART_NAME, None)
-        } else {
-            !enabled || win::set_autostart(AUTOSTART_NAME, Some(&command))
-        }
+        change(enabled, || Ok(())).is_ok()
     });
 }
 
-fn registered_here(command: &str) -> bool {
-    use windows::{
-        core::HSTRING,
-        Win32::{
-            Foundation::ERROR_SUCCESS,
-            System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ},
-        },
-    };
-    let mut expected = command.encode_utf16().collect::<Vec<_>>();
-    expected.push(0);
-    let mut actual = vec![0u16; expected.len()];
-    let mut size = (actual.len() * 2) as u32;
-    // SAFETY: the writable buffer is exactly size bytes and lives through the call.
-    let status = unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            &HSTRING::from(r"Software\Microsoft\Windows\CurrentVersion\Run"),
-            &HSTRING::from(AUTOSTART_NAME),
-            RRF_RT_REG_SZ,
-            None,
-            Some(actual.as_mut_ptr().cast()),
-            Some(&mut size),
-        )
-    };
-    status == ERROR_SUCCESS && actual == expected
+type Outcome = Result<(), &'static str>;
+
+pub(crate) fn change(enabled: bool, save: impl FnOnce() -> Outcome) -> Outcome {
+    let exe = std::env::current_exe().map_err(|_| "실행 파일 경로를 확인할 수 없습니다")?;
+    let command = format!("\"{}\"", exe.display());
+    transaction(
+        &command,
+        enabled,
+        || win::autostart_command(AUTOSTART_NAME),
+        |value| win::set_autostart(AUTOSTART_NAME, value),
+        save,
+    )
+}
+
+fn transaction(
+    command: &str,
+    enabled: bool,
+    read: impl Fn() -> Result<Option<String>, &'static str>,
+    write: impl Fn(Option<&str>) -> bool,
+    save: impl FnOnce() -> Outcome,
+) -> Outcome {
+    let previous = read()?;
+    if previous.as_deref().is_some_and(|value| value != command) {
+        return Err("다른 설치의 Windows 시작 설정은 변경할 수 없습니다");
+    }
+    let desired = enabled.then_some(command);
+    if previous.as_deref() == desired {
+        return save();
+    }
+    if !write(desired) {
+        return Err("Windows 시작 설정을 변경할 수 없습니다");
+    }
+    if let Err(error) = save() {
+        // A concurrent installer may have replaced our value since the write.
+        if read()?.as_deref() != desired || !write(previous.as_deref()) {
+            return Err("설정 저장 및 Windows 시작 설정 복원에 실패했습니다");
+        }
+        return Err(error);
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -86,5 +89,35 @@ mod tests {
         });
         assert_eq!(writes, [true, false, true]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn registry_changes_reject_foreign_values_and_rollback_exactly() {
+    use std::cell::RefCell;
+    let ours = r#""C:\프로그램 파일\burndeck.exe""#;
+    for original in [Some(ours), None, Some(r#""D:\other\burndeck.exe" --flag"#)] {
+        let registry = RefCell::new(original.map(str::to_owned));
+        let writes = RefCell::new(Vec::new());
+        let result = transaction(
+            ours,
+            original.is_none(),
+            || Ok(registry.borrow().clone()),
+            |value| {
+                writes.borrow_mut().push(value.map(str::to_owned));
+                *registry.borrow_mut() = value.map(str::to_owned);
+                true
+            },
+            || Err("conflict"),
+        );
+        assert!(result.is_err());
+        assert_eq!(registry.borrow().as_deref(), original);
+        if original.is_some_and(|v| v != ours) {
+            assert!(writes.borrow().is_empty());
+        } else {
+            assert_eq!(result, Err("conflict"));
+            assert_eq!(writes.borrow().len(), 2);
+        }
     }
 }

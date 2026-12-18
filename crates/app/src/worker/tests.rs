@@ -96,6 +96,23 @@ fn first_run_writes_help_and_preserves_existing_config() {
 }
 
 #[test]
+fn explicit_reload_ignores_equal_timestamp() {
+    let home = crate::test_dir("reload");
+    let paths = Paths::in_folder(&home);
+    let mut config = Config::default();
+    config.save(&paths.config).unwrap();
+    let mut worker = Worker::prepare(paths.clone(), isolated(&paths));
+    config.rail.idle_opacity = 70;
+    config.save(&paths.config).unwrap();
+    worker.stamp = modified(&paths);
+    worker.tick(now_epoch());
+    assert_eq!(worker.shared.read(|m| m.config.rail.idle_opacity), 88);
+    worker.reload_now(now_epoch());
+    assert_eq!(worker.shared.read(|m| m.config.rail.idle_opacity), 70);
+    fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
 fn invalid_reload_keeps_the_last_board_then_recovers_without_echoing_input() {
     let home = crate::test_dir("config");
     let paths = Paths::in_folder(&home);
@@ -361,4 +378,177 @@ fn successful_fallback_does_not_reset_persisted_limits() {
         ctx.now += delay;
     }
     fs::remove_dir_all(home).unwrap();
+}
+
+#[test]
+fn settings_deletion_waits_for_reload_and_skips_reused_aliases() {
+    let root = crate::test_dir("settings-remove");
+    let paths = Paths::in_folder(&root);
+    let a = account(Provider::Claude, SourcePref::Official);
+    let mut config = Config {
+        accounts: vec![a],
+        ..Default::default()
+    };
+    config.save(&paths.config).unwrap();
+    let mut worker = Worker::prepare(paths.clone(), isolated(&paths));
+    config.accounts.clear();
+    config.save_preserving(&paths.config).unwrap();
+    worker.shared.stage(|m| {
+        m.pending_config = Some(config.clone());
+        m.removed_accounts
+            .push(("test".to_string(), Provider::Claude));
+    });
+    assert!(worker
+        .shared
+        .snapshot(0, LocalClock::UTC)
+        .board
+        .accounts
+        .is_empty());
+    assert!(worker.shared.read(|m| m.config.account("test").is_some()));
+    let file = paths.account_state_file("test");
+    store::save_state(&file, &AccountState::new("test")).unwrap();
+    worker.reload_now(now_epoch());
+    assert!(!file.exists());
+    assert!(worker.shared.read(|m| m.pending_config.is_none()));
+    config
+        .accounts
+        .push(account(Provider::Codex, SourcePref::Official));
+    config.save_preserving(&paths.config).unwrap();
+    store::save_state(&file, &AccountState::new("test")).unwrap();
+    worker.shared.stage(|m| {
+        m.removed_accounts
+            .push(("test".to_owned(), Provider::Claude))
+    });
+    worker.reload_now(now_epoch());
+    assert!(file.exists());
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn reload_between_accounts_stops_round_and_clears_refreshing() {
+    let root = crate::test_dir("pending-round");
+    let paths = Paths::in_folder(&root);
+    let a = account(Provider::Claude, SourcePref::Official);
+    let mut b = a.clone();
+    b.id = "next".into();
+    b.config_dir = Some("~/.claude-b".into());
+    Config {
+        accounts: vec![a, b],
+        ..Default::default()
+    }
+    .save(&paths.config)
+    .unwrap();
+    let mut worker = Worker::prepare(paths.clone(), isolated(&paths));
+    let shared = worker.shared.clone();
+    shared.snapshot(system_millis(), LocalClock::UTC);
+    let signal = shared.clone();
+    shared.set_waker(move || signal.request_reload());
+    worker.round(false);
+    shared.clear_waker();
+    assert!(paths.account_state_file("test").exists());
+    assert!(!paths.account_state_file("next").exists());
+    assert!(!shared.read(|m| m.refreshing));
+    assert_eq!(shared.wait(Duration::ZERO), Wake::Reload);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn relogin_and_delete_purge_usage_only_and_keep_cooldowns() {
+    for delete in [false, true] {
+        let root = crate::test_dir("usage-reset");
+        let paths = Paths::in_folder(&root);
+        let ctx = isolated(&paths);
+        let a = account(Provider::Claude, SourcePref::Official);
+        let config = Config {
+            accounts: vec![a.clone()],
+            ..Default::default()
+        };
+        config.save(&paths.config).unwrap();
+        let mut worker = Worker::prepare(paths.clone(), ctx.clone());
+        let snapshot = claude::snapshot_path(&paths.data_dir, "test");
+        let capture = snapshot.with_extension("capture.json");
+        let cooldown = paths.data_dir.join("attempts").join("test.json");
+        let credentials = claude::login_dir(&a, &ctx).join(".credentials.json");
+        for file in [&snapshot, &capture, &credentials, &cooldown] {
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
+            fs::write(file, "keep").unwrap();
+        }
+        worker.shared.stage(|m| {
+            for id in ["test", "other"] {
+                m.history.record(
+                    id,
+                    burndeck_core::Sample {
+                        t: ctx.now,
+                        used: 0.42,
+                        resets_at: None,
+                    },
+                );
+            }
+            m.history.save(&paths.history_file()).unwrap();
+            m.states[0].last_success = Some(ctx.now);
+            store::save_state(&paths.account_state_file("test"), &m.states[0]).unwrap();
+            if delete {
+                Config::default().save(&paths.config).unwrap();
+                m.removed_accounts.push(("test".into(), Provider::Claude));
+            } else {
+                m.invalidate_login("test".into(), Provider::Claude);
+                assert!(m.history.samples("test").is_empty() && m.states.is_empty());
+            }
+        });
+        if !delete {
+            worker.persist(&a, Err(FetchError::unsupported("stale")), ctx.now);
+            assert!(worker.shared.read(|m| m.states.is_empty()));
+        }
+        worker.reload_now(ctx.now);
+        assert!(!paths.account_state_file("test").exists());
+        assert!(!snapshot.exists() && !capture.exists());
+        for file in [&credentials, &cooldown] {
+            assert_eq!(fs::read_to_string(file).unwrap(), "keep");
+        }
+        let history = History::load(&paths.history_file()).unwrap();
+        assert_eq!(history.account_ids().collect::<Vec<_>>(), ["other"]);
+        worker.shared.read(|m| {
+            assert_eq!(m.history.account_ids().collect::<Vec<_>>(), ["other"]);
+            assert_eq!(m.states.len(), usize::from(!delete));
+            assert!(m.states.iter().all(|s| s.last_success.is_none()));
+        });
+        fs::remove_dir_all(root).unwrap();
+    }
+}
+
+#[test]
+fn locked_relogin_cache_stays_hidden_until_cleanup_can_retry() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = crate::test_dir("locked-relogin");
+    let paths = Paths::in_folder(&root);
+    let ctx = isolated(&paths);
+    let a = account(Provider::Claude, SourcePref::Official);
+    Config {
+        accounts: vec![a],
+        ..Default::default()
+    }
+    .save(&paths.config)
+    .unwrap();
+    let mut worker = Worker::prepare(paths.clone(), ctx.clone());
+    let file = paths.account_state_file("test");
+    worker.shared.stage(|m| {
+        m.states[0].last_success = Some(ctx.now);
+        store::save_state(&file, &m.states[0]).unwrap();
+        m.invalidate_login("test".into(), Provider::Claude);
+    });
+    let lock = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(&file)
+        .unwrap();
+    worker.reload_now(ctx.now);
+    assert!(file.exists());
+    assert!(worker.shared.read(|m| m.states.is_empty()));
+    assert!(worker.schedules.is_empty());
+    drop(lock);
+    worker.tick(ctx.now + MINUTE);
+    assert!(!file.exists());
+    assert_eq!(worker.schedules.len(), 1);
+    assert!(worker.shared.read(|m| m.states[0].last_success.is_none()));
+    fs::remove_dir_all(root).unwrap();
 }

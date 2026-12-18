@@ -36,7 +36,8 @@ pub use board::{
     build_board, derive_trust, AccountView, Board, CaptionKind, NextCapsule, WindowView,
 };
 pub use config::{
-    AccountConfig, Config, ConfigError, Detected, Dock, General, Position, Rail, UiState,
+    AccountConfig, Config, ConfigError, Detected, Dock, General, MetricDisplay, Position, Rail,
+    RailCaption, RailDensity, ThemePref, UiState,
 };
 pub use model::{
     AccountState, FetchError, FetchErrorClass, Provider, Reading, SourceKind, SourcePref, Trust,

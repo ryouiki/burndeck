@@ -13,20 +13,22 @@
 //! - [`sys`]: DPI, monitors, theme, time zone, single instance, console.
 
 mod layer;
+mod options;
+pub(crate) use options::{confirm_box, copy_to_clipboard, pick_folder, OptionsWindow};
 mod shell;
 mod sys;
 mod window;
 
 pub use layer::Layer;
 pub use shell::{
-    appbar_register, appbar_unregister, autostart_enabled, open_file, set_autostart, Tray,
-    ABN_FULLSCREENAPP,
+    appbar_register, appbar_unregister, autostart_command, autostart_enabled, open_file,
+    open_folder, set_autostart, Tray, ABN_FULLSCREENAPP,
 };
 pub use sys::{
     apps_use_light_theme, attach_parent_console, cursor_pos, debug_log, dpi_at, dpi_of,
-    drag_threshold, enable_per_monitor_dpi, find_window, foreground_window, local_clock,
-    message_box, post, primary_work_area, register_message, set_foreground, small_icon_size,
-    window_at, work_area_of, SingleInstance,
+    drag_threshold, enable_per_monitor_dpi, find_window, foreground_window,
+    has_fullscreen_foreground, local_clock, message_box, post, primary_work_area, register_message,
+    set_foreground, small_icon_size, window_at, work_area_of, SingleInstance,
 };
 pub use window::{
     client_to_screen, kill_timer, lparam_point, post_quit, release_capture, set_capture, set_timer,
@@ -66,6 +68,8 @@ pub mod msg {
     /// First message number free for the handler's own use.
     pub const USER: u32 = 0x8001;
 
+    pub const VK_TAB: usize = 9;
+    pub const VK_RETURN: usize = 13;
     pub const VK_ESCAPE: usize = 0x1B;
     /// `WM_MOUSEACTIVATE` answer: do not activate the window.
     pub const MA_NOACTIVATE: isize = 3;

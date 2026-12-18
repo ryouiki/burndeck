@@ -280,7 +280,7 @@ fn snapshot_checks(config: &Config, ctx: &Ctx, text: &mut String) {
             Ok(None) => (false, "없음".into()),
             Err(_) => (false, "읽기 실패".into()),
         };
-        let hook = super::setup::hook_matches(a, ctx);
+        let hook = super::setup::statusline_connected(a, ctx);
         let _ = writeln!(
             text,
             "{} {} 상태줄 연결 · {}",

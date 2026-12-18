@@ -1,4 +1,4 @@
-//! The notification-area icon: the NEXT account's initial on its provider
+//! The notification-area icon: the NEXT account's logo on its provider
 //! colour, with an amber dot while any account is behind its clock.
 
 use burndeck_core::{Band, Board, Provider};
@@ -10,8 +10,8 @@ use crate::theme::{Color, Palette};
 /// What the icon shows; two boards with the same mark need no new icon.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TrayMark {
-    /// Initial and provider of the account to use now, if any.
-    pub next: Option<(String, Provider)>,
+    /// At 16 px the logo alone is legible, even for a shared provider.
+    pub next: Option<Provider>,
     /// Some account is behind pace (it has quota that will go to waste).
     pub behind: bool,
 }
@@ -19,9 +19,7 @@ pub struct TrayMark {
 impl TrayMark {
     pub fn of(board: &Board) -> TrayMark {
         TrayMark {
-            next: board
-                .next_account()
-                .map(|account| (account.initial.clone(), account.provider)),
+            next: board.next_account().map(|account| account.provider),
             behind: board
                 .accounts
                 .iter()
@@ -43,22 +41,27 @@ pub fn paint(canvas: &Canvas<'_>, mark: &TrayMark, size: f32) {
     let palette = Palette::dark();
     let unit = size / 16.0;
     let plate = Rect::new(0.0, 0.0, size, size).inset((0.5 * unit).round());
-    let (fill, ink, text) = match &mark.next {
-        Some((initial, provider)) => (palette.provider(*provider), ON_PROVIDER, initial.as_str()),
-        None => (IDLE_PLATE, IDLE_INK, "\u{2013}"),
-    };
+    let fill = mark
+        .next
+        .map_or(IDLE_PLATE, |provider| palette.provider(provider));
     canvas.fill_round_rect(plate, 3.5 * unit, fill);
-    let text_size = if text.chars().count() > 1 { 9.0 } else { 11.0 };
-    let style = TextStyle::new(text_size * unit, 700, ink);
-    // With the dot in the upper right corner, the initial moves a little
-    // towards the lower left so the two do not touch.
     let nudge = if mark.behind { unit } else { 0.0 };
-    canvas.text(
-        text,
-        plate.offset(-(nudge * 0.75).round(), (nudge * 0.75).round()),
-        Align::Center,
-        &style,
-    );
+    let bounds = plate.offset(-nudge, nudge);
+    if let Some(provider) = mark.next {
+        super::logo::paint_provider_logo(
+            canvas,
+            provider,
+            bounds.inset(unit + 0.5 * nudge),
+            ON_PROVIDER,
+        );
+    } else {
+        canvas.text(
+            "–",
+            bounds,
+            Align::Center,
+            &TextStyle::new(11.0 * unit, 700, IDLE_INK),
+        );
+    }
     if mark.behind {
         let center = Point::new(size - 3.25 * unit, 3.25 * unit);
         canvas.fill_circle(center, 3.25 * unit, ON_PROVIDER);
@@ -74,7 +77,7 @@ mod tests {
     #[test]
     fn mark_follows_the_board() {
         let mark = TrayMark::of(&demo::board(Variant::Mockup));
-        assert_eq!(mark.next, Some(("B".to_string(), Provider::Claude)));
+        assert_eq!(mark.next, Some(Provider::Claude));
         assert!(mark.behind);
         let none = TrayMark::of(&demo::board(Variant::Unknown));
         assert_eq!(none.next, None);

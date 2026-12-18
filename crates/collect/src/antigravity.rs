@@ -80,6 +80,10 @@ fn usage_cmd(agy: &Path, ctx: &Ctx) -> Cmd {
     Cmd::new(agy)
         .in_group(&ctx.children)
         .args(["--log-file", "NUL", "usage", "--json"])
+        // Do not inherit the launching IDE or CLI's session and home.
+        .env_remove_prefix("ANTIGRAVITY_")
+        .env_remove_prefix("AGY_")
+        .env_remove("GEMINI_HOME")
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .env("NO_COLOR", "1")
         .cwd(ctx.neutral_cwd())

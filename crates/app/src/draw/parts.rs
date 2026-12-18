@@ -37,18 +37,6 @@ impl Ink<'_> {
         self.style(10.0, 600, color)
     }
 
-    /// Ring centre initial: 10 px / 700, 9 px for two characters.
-    pub fn initial(&self, text: &str, color: Color) -> TextStyle {
-        let size = if text.chars().count() > 1 { 9.0 } else { 10.0 };
-        self.style(size, 700, color)
-    }
-
-    /// Initial inside a 22 px square chip.
-    pub fn chip_initial(&self, text: &str, color: Color) -> TextStyle {
-        let size = if text.chars().count() > 1 { 10.0 } else { 11.5 };
-        self.style(size, 700, color)
-    }
-
     /// NEXT capsule title, 13 px / 700.
     pub fn next_title(&self) -> TextStyle {
         self.style(13.0, 700, self.p.fg)
@@ -111,11 +99,59 @@ pub fn body(canvas: &Canvas<'_>, ink: &Ink<'_>, rect: Rect, radius: f32, alpha: 
     canvas.stroke_round_rect(rect, radius, ink.line(), ink.p.border);
 }
 
+/// Shared by the circular ring centre and the square chips. Leave room for
+/// the account tag by shifting the logo slightly towards the upper left.
+pub(super) fn account_mark(
+    canvas: &Canvas<'_>,
+    ink: &Ink<'_>,
+    rect: Rect,
+    account: &AccountView,
+    multi_provider: bool,
+) {
+    let color = ink.p.initial(account.provider);
+    let side = rect.w.min(rect.h);
+    let bounds = if multi_provider {
+        // Keep the arch's two feet visible above the tag. The other marks
+        // have clear corners and can use more of the chip.
+        if account.provider == burndeck_core::Provider::Gemini {
+            rect.inset(side * 0.21).offset(-side * 0.14, -side * 0.18)
+        } else {
+            rect.inset(side * 0.17).offset(-side * 0.11, -side * 0.11)
+        }
+    } else {
+        rect.inset(side * 0.12)
+    };
+    super::logo::paint_provider_logo(canvas, account.provider, bounds, color);
+    if multi_provider {
+        let height = (side * 0.52).round();
+        let mut style = TextStyle::new(height * 0.84, 700, ink.p.halo());
+        let width = canvas.measure(&account.initial, &style);
+        if width > height {
+            style.size *= height / width;
+        }
+        let tag = Rect::new(
+            (rect.right() - height + side * 0.045).round(),
+            (rect.bottom() - height + side * 0.045).round(),
+            height,
+            height,
+        );
+        let radius = height * 0.3;
+        canvas.fill_round_rect(tag.inset(-ink.line()), radius + ink.line(), ink.p.halo());
+        canvas.fill_round_rect(tag, radius, color);
+        canvas.text(&account.initial, tag.inset(-0.5), Align::Center, &style);
+    }
+}
+
 /// A provider chip as a rounded square (hover card, panel rows, capsule).
-pub fn chip(canvas: &Canvas<'_>, ink: &Ink<'_>, rect: Rect, account: &AccountView) {
+pub fn chip(
+    canvas: &Canvas<'_>,
+    ink: &Ink<'_>,
+    rect: Rect,
+    account: &AccountView,
+    multi_provider: bool,
+) {
     canvas.fill_round_rect(rect, ink.px(6.0), ink.p.chip(account.provider));
-    let style = ink.chip_initial(&account.initial, ink.p.initial(account.provider));
-    canvas.text(&account.initial, rect, Align::Center, &style);
+    account_mark(canvas, ink, rect, account, multi_provider);
     if account.trust == Trust::SignIn {
         // The same red dot the ring carries, on the chip's corner.
         let center = Point::new(rect.right() - ink.px(1.5), rect.y + ink.px(1.5));

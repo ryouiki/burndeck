@@ -2,8 +2,61 @@
 //! any graphics: which texture, where the arc ends, where amber and violet
 //! go. The numbers themselves are the board's; nothing is recomputed here.
 
+use crate::layout::DisplayPrefs;
 use burndeck_core::board::{AccountView, CaptionKind, WindowView};
-use burndeck_core::{fmt, Band, Board, Trust};
+use burndeck_core::{fmt, Band, Board, MetricDisplay, NextCapsule, RailCaption, Trust};
+
+/// Percentages are presentation only. Gauge arcs and forecasts always
+/// describe consumption, independent of the text chosen by the user.
+pub fn percent(used: Option<f64>, metric: MetricDisplay) -> String {
+    fmt::percent_opt(used.map(|u| {
+        if metric == MetricDisplay::Remaining {
+            1.0 - u
+        } else {
+            u
+        }
+    }))
+}
+
+pub fn capsule_sub(a: &AccountView, capsule: &NextCapsule, prefs: DisplayPrefs) -> String {
+    let used = a.long.as_ref().and_then(|w| w.used).unwrap_or_default();
+    let mut text = if prefs.metric == MetricDisplay::Used {
+        capsule
+            .sub
+            .replacen(&fmt::remaining(used), &fmt::used_line(used), 1)
+    } else {
+        capsule.sub.clone()
+    };
+    if prefs.density != burndeck_core::RailDensity::Standard {
+        if let Some((amount, _)) = text.split_once(fmt::SEP) {
+            text.truncate(amount.len());
+        }
+    }
+    qualified(a, &text).into_owned()
+}
+
+pub fn caption(a: &AccountView, prefs: DisplayPrefs) -> Option<std::borrow::Cow<'_, str>> {
+    if !prefs.captions() {
+        return None;
+    }
+    if prefs.caption == RailCaption::Percent
+        && a.trust == Trust::Live
+        && !shows_lock(a)
+        && !has_estimate(a)
+    {
+        if let Some(used) = a.long.as_ref().and_then(|w| w.used) {
+            return Some(percent(Some(used), prefs.metric).into());
+        }
+    }
+    Some(rail_caption(a).into())
+}
+
+pub fn ring_badge(a: &AccountView, prefs: DisplayPrefs) -> Badge {
+    match badge(a) {
+        Badge::Rank(_) if !prefs.show_rank_badges => Badge::None,
+        other => other,
+    }
+}
 
 pub fn empty_title(board: &Board) -> &'static str {
     if board.accounts.is_empty() {
@@ -224,20 +277,25 @@ pub fn ring_gauge(a: &AccountView, scale: f32) -> Gauge {
 /// Only fields painted by rail.rs and ring.rs participate. Footer times,
 /// score changes, history, provenance and card text do not affect the strip.
 pub fn same_rail(old: &Board, new: &Board, scale: f32) -> bool {
+    same_strip(old, new, scale, DisplayPrefs::default())
+}
+
+pub fn same_strip(old: &Board, new: &Board, scale: f32, prefs: DisplayPrefs) -> bool {
     old.capsule == new.capsule
         && (old.capsule.is_some() || empty_title(old) == empty_title(new))
         && old.accounts.len() == new.accounts.len()
         && old.accounts.iter().zip(&new.accounts).all(|(a, b)| {
             a.initial == b.initial
+                && (prefs.side.is_none() || a.label == b.label)
                 && a.provider == b.provider
-                && badge(a) == badge(b)
+                && ring_badge(a, prefs) == ring_badge(b, prefs)
                 && shows_lock(a) == shows_lock(b)
                 && (a.trust == Trust::Stale && shows_lock(a))
                     == (b.trust == Trust::Stale && shows_lock(b))
                 && satellite(a).is_some() == satellite(b).is_some()
                 && has_estimate(a) == has_estimate(b)
                 && estimated_long(a) == estimated_long(b)
-                && rail_caption(a) == rail_caption(b)
+                && caption(a, prefs) == caption(b, prefs)
                 && caption_glyph(a.caption_kind) == caption_glyph(b.caption_kind)
                 && ring_gauge(a, scale) == ring_gauge(b, scale)
         })
@@ -349,6 +407,46 @@ pub fn split(from: f32, to: f32, at: f32) -> (Option<Span>, Option<Span>) {
 mod tests {
     use super::*;
     use crate::demo::{self, Variant};
+
+    #[test]
+    fn displayed_metrics_captions_and_badges_preserve_status() {
+        let b = demo::board(Variant::Mockup);
+        let a = b.account("claude-b").unwrap();
+        let capsule = b.capsule.as_ref().unwrap();
+        let mut prefs = DisplayPrefs::default();
+        assert_eq!(capsule_sub(a, capsule, prefs), capsule.sub);
+        assert_eq!(percent(Some(0.38), prefs.metric), "38%");
+        assert_eq!(ring_badge(a, prefs), Badge::Rank(1));
+        prefs.caption = RailCaption::Percent;
+        prefs.metric = MetricDisplay::Remaining;
+        assert_eq!(caption(a, prefs).as_deref(), Some("62%"));
+        assert!(capsule_sub(a, capsule, prefs).starts_with("62% 남음"));
+        prefs.metric = MetricDisplay::Used;
+        assert_eq!(caption(a, prefs).as_deref(), Some("38%"));
+        assert!(capsule_sub(a, capsule, prefs).starts_with("38% 사용"));
+        for id in ["claude-c", "codex", "gemini-ent"] {
+            let other = b.account(id).unwrap();
+            assert_eq!(caption(other, prefs).as_deref(), Some(rail_caption(other)));
+        }
+        prefs.caption = RailCaption::Hidden;
+        assert_eq!(caption(a, prefs), None);
+        prefs.show_rank_badges = false;
+        assert_eq!(ring_badge(a, prefs), Badge::None);
+        assert_eq!(
+            ring_badge(
+                demo::board(Variant::SignIn).account("codex").unwrap(),
+                prefs
+            ),
+            Badge::SignIn
+        );
+        assert_eq!(
+            ring_badge(
+                demo::board(Variant::Done).account("claude-a").unwrap(),
+                prefs
+            ),
+            Badge::Done
+        );
+    }
 
     #[test]
     fn mockup_gauges() {

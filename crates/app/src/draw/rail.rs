@@ -7,7 +7,7 @@ use super::{model, ring, Scene, ViewState};
 use crate::geom::{Path, Rect};
 use crate::gfx::{Align, Canvas, Cap, TextStyle};
 use crate::layout::{Hit, RailLayout, CARD_RADIUS};
-use crate::theme::{SURFACE_ALPHA_ACTIVE, SURFACE_ALPHA_IDLE};
+use crate::theme::SURFACE_ALPHA_ACTIVE;
 
 /// The capsule's outline with a gap in the top edge for the legend.
 fn capsule_outline(rect: Rect, radius: f32, line: f32, gap: (f32, f32)) -> Path {
@@ -61,6 +61,7 @@ fn paint_capsule(
     let pad = ink.px(4.0).round();
     let legend_w = (canvas.measure(&heading, &legend_style) + 2.0 * pad)
         .ceil()
+        .min(l.capsule_legend.w)
         .min(l.capsule.w - 2.0 * radius);
     let gap = (l.capsule_legend.x, l.capsule_legend.x + legend_w);
     canvas.stroke_path(
@@ -79,14 +80,20 @@ fn paint_capsule(
         .and_then(|capsule| Some((capsule, scene.board.accounts.get(capsule.index)?)));
     match next {
         Some((capsule, account)) => {
-            parts::chip(canvas, ink, l.capsule_chip, account);
+            parts::chip(
+                canvas,
+                ink,
+                l.capsule_chip,
+                account,
+                scene.multi_provider(account.provider),
+            );
             canvas.text(
                 &capsule.title,
                 l.capsule_title,
                 Align::Left,
                 &ink.next_title(),
             );
-            let sub = model::qualified(account, &capsule.sub);
+            let sub = model::capsule_sub(account, capsule, scene.display);
             let mut style = ink.next_sub();
             let width = canvas.measure(&sub, &style);
             if width > l.capsule_sub.w {
@@ -123,7 +130,7 @@ pub fn paint(
         let alpha = if state.active {
             SURFACE_ALPHA_ACTIVE
         } else {
-            SURFACE_ALPHA_IDLE
+            scene.display.idle_alpha()
         };
         parts::body(canvas, &ink, l.body, l.radius, alpha);
     }
@@ -145,7 +152,29 @@ pub fn paint(
             );
             canvas.fill_round_rect(highlight, ink.px(10.0), ink.p.hover);
         }
-        ring::paint(canvas, &ink, account, cell);
-        ring::paint_caption(canvas, &ink, account, cell.caption);
+        let ring_ink = Ink {
+            p: ink.p,
+            s: if scene.display.density == burndeck_core::RailDensity::Slim {
+                ink.s * 0.7
+            } else {
+                ink.s
+            },
+        };
+        ring::paint(
+            canvas,
+            &ring_ink,
+            account,
+            cell,
+            scene.display,
+            scene.multi_provider(account.provider),
+        );
+        if let Some(text) = model::caption(account, scene.display) {
+            ring::paint_caption(canvas, &ink, account, cell.caption, &text);
+        }
+        if l.side.is_some() {
+            let x = cell.badge.right() + ink.px(8.0);
+            let rect = Rect::new(x, cell.cell.y, cell.cell.right() - x, cell.cell.h);
+            canvas.text(&account.label, rect, Align::Left, &ink.body(ink.p.fg));
+        }
     }
 }

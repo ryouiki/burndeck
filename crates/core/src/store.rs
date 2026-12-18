@@ -59,6 +59,15 @@ impl From<io::Error> for StoreError {
 /// directories are created. The data is not fsynced; everything stored here
 /// can be fetched again.
 pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    atomic_write_checked(path, bytes, || Ok(()))
+}
+
+/// Validate the target after staging the bytes, immediately before each rename.
+pub(crate) fn atomic_write_checked(
+    path: &Path,
+    bytes: &[u8],
+    check: impl Fn() -> io::Result<()>,
+) -> io::Result<()> {
     if let Some(dir) = path.parent() {
         if !dir.as_os_str().is_empty() {
             fs::create_dir_all(dir)?;
@@ -74,6 +83,10 @@ pub fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
     // open without delete sharing; that is momentary, so try a few times.
     let mut attempt = 0;
     loop {
+        if let Err(e) = check() {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
         match fs::rename(&tmp, path) {
             Ok(()) => return Ok(()),
             Err(e) if attempt < 3 && e.kind() == io::ErrorKind::PermissionDenied => {

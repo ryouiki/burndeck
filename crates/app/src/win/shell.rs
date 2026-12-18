@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{ERROR_SUCCESS, HWND};
+use windows::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, HWND};
 use windows::Win32::System::Registry::{
     RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ,
 };
@@ -142,6 +142,26 @@ pub fn appbar_unregister(hwnd: HWND) {
     }
 }
 
+pub fn open_folder(path: &Path) -> bool {
+    if !path.is_dir() {
+        return false;
+    }
+    let folder = wide(&path.to_string_lossy());
+    // SAFETY: ShellExecute copies the NUL-terminated path during this call.
+    unsafe {
+        ShellExecuteW(
+            None,
+            windows::core::w!("open"),
+            PCWSTR(folder.as_ptr()),
+            None,
+            None,
+            SW_SHOWNORMAL,
+        )
+        .0 as usize
+            > 32
+    }
+}
+
 /// Open `path` with its default program; a file type nobody is registered
 /// for opens in Notepad. Returns false when neither worked.
 pub fn open_file(path: &Path) -> bool {
@@ -175,22 +195,48 @@ pub fn open_file(path: &Path) -> bool {
     }
 }
 
-/// Whether the per-user "run at sign-in" value `name` exists.
-pub fn autostart_enabled(name: &str) -> bool {
+/// Distinguish absence from access errors and unsupported value types.
+/// Never replace a registration we could not read in full.
+pub fn autostart_command(name: &str) -> Result<Option<String>, &'static str> {
+    const ERROR: &str = "Windows 시작 설정을 읽을 수 없습니다";
     let key = wide(RUN_KEY);
     let value = wide(name);
-    // SAFETY: the strings outlive the call; no data is requested.
+    let mut size = 0;
+    // SAFETY: the buffers outlive both calls. The second call receives the
+    // byte size reported by the first and fails if the value grew.
     unsafe {
-        RegGetValueW(
-            HKEY_CURRENT_USER,
-            PCWSTR(key.as_ptr()),
-            PCWSTR(value.as_ptr()),
-            RRF_RT_REG_SZ,
-            None,
-            None,
-            None,
-        ) == ERROR_SUCCESS
+        let read = |data, size: &mut u32| {
+            RegGetValueW(
+                HKEY_CURRENT_USER,
+                PCWSTR(key.as_ptr()),
+                PCWSTR(value.as_ptr()),
+                RRF_RT_REG_SZ,
+                None,
+                data,
+                Some(size),
+            )
+        };
+        let status = read(None, &mut size);
+        if status == ERROR_FILE_NOT_FOUND {
+            return Ok(None);
+        }
+        if status != ERROR_SUCCESS || size == 0 || size > 65536 || size % 2 != 0 {
+            return Err(ERROR);
+        }
+        let mut actual = vec![0u16; size as usize / 2];
+        if read(Some(actual.as_mut_ptr().cast()), &mut size) != ERROR_SUCCESS || size % 2 != 0 {
+            return Err(ERROR);
+        }
+        actual.truncate(size as usize / 2);
+        if actual.pop() != Some(0) || actual.contains(&0) {
+            return Err(ERROR);
+        }
+        String::from_utf16(&actual).map(Some).map_err(|_| ERROR)
     }
+}
+
+pub fn autostart_enabled(name: &str) -> bool {
+    matches!(autostart_command(name), Ok(Some(_)))
 }
 
 /// Write (`Some(command line)`) or remove (`None`) the per-user "run at
@@ -219,7 +265,7 @@ pub fn set_autostart(name: &str, command: Option<&str>) -> bool {
                     PCWSTR(key.as_ptr()),
                     PCWSTR(value.as_ptr()),
                 );
-                result == ERROR_SUCCESS || !autostart_enabled(name)
+                result == ERROR_SUCCESS || result == ERROR_FILE_NOT_FOUND
             }
         }
     }

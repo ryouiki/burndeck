@@ -108,6 +108,33 @@ impl Paths {
         self.states_dir().join(store::state_file_name(id))
     }
 
+    /// Delete only burndeck-owned usage files. Leave CLI credentials,
+    /// authentication backoff and the attempts directory untouched.
+    pub fn remove_account_state(
+        &self,
+        id: &str,
+        provider: burndeck_core::Provider,
+    ) -> std::io::Result<()> {
+        if burndeck_core::config::id_problem(id).is_some() {
+            return Err(std::io::ErrorKind::InvalidInput.into());
+        }
+        let mut files = vec![self.account_state_file(id)];
+        if provider == burndeck_core::Provider::Claude {
+            let snapshot = burndeck_collect::claude::snapshot_path(&self.data_dir, id);
+            files.push(snapshot.with_extension("capture.json"));
+            files.push(snapshot);
+        }
+        let mut result = Ok(());
+        for path in files {
+            if let Err(e) = fs::remove_file(path) {
+                if e.kind() != std::io::ErrorKind::NotFound {
+                    result = Err(e);
+                }
+            }
+        }
+        result
+    }
+
     pub fn log_file(&self) -> PathBuf {
         self.data_dir.join(LOG_FILE)
     }
@@ -121,6 +148,27 @@ impl Paths {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn cleanup_only_removes_the_named_snapshot() {
+        let home = crate::test_dir("cleanup");
+        let paths = Paths::in_folder(&home);
+        fs::create_dir_all(paths.states_dir()).unwrap();
+        fs::write(paths.account_state_file("one"), "").unwrap();
+        fs::write(paths.state_file(false), "").unwrap();
+        assert!(paths
+            .remove_account_state("../ui", burndeck_core::Provider::Claude)
+            .is_err());
+        paths
+            .remove_account_state("one", burndeck_core::Provider::Claude)
+            .unwrap();
+        paths
+            .remove_account_state("one", burndeck_core::Provider::Claude)
+            .unwrap();
+        assert!(paths.state_file(false).exists());
+        assert!(!paths.account_state_file("one").exists());
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn rotation_keeps_one_bounded_previous_log() {

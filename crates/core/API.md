@@ -185,20 +185,28 @@ Strings (all Korean, produced by `fmt`):
 ## config
 
 ```rust
-struct Config { general: General { poll_minutes /*10*/ }, rail: Rail { dock, ghost, autostart, position: Option<Position{x,y}> },
+struct Config { general: General { poll_minutes /*10*/ }, rail: Rail { dock, ghost, autostart, position: Option<Position{x,y}>,
+                density: RailDensity, caption: RailCaption, metric: MetricDisplay, theme: ThemePref,
+                idle_opacity: u8, show_rank_badges: bool, hide_in_fullscreen: bool, vertical_on_side: bool },
                 accounts: Vec<AccountConfig> }
+enum RailDensity { Standard, Slim, Capsule }
+enum RailCaption { Reset, Percent, Hidden }
+enum MetricDisplay { Auto, Remaining, Used }
+enum ThemePref { System, Dark, Light }
 enum Dock { Top /*default*/, Bottom, Left, Right, Free }             // .as_str() .parse()
 struct AccountConfig { id, provider, label, initial, source: SourcePref /*official*/, enabled /*true*/, manual /*false*/, active_refresh: Option<bool>,
                        config_dir: Option<String>, poll_minutes: Option<u32>, exe: Option<String>,
                        primary_scope: Option<String> }
-struct UiState { dock: Option<Dock>, position: Option<Position>, ghost: Option<bool>, autostart: Option<bool> }
+struct UiState { density: Option<RailDensity>, dock: Option<Dock>, position: Option<Position>, ghost: Option<bool>, autostart: Option<bool> }
 enum ConfigError { NotFound, Io(io::Error), Parse(String), Invalid(Vec<String>) }   // Display is Korean
 ```
 
 - **Strict**: `Config::load(path)`, `Config::from_toml(text)` (parse + validate, BOM tolerated, unknown keys ignored). Any problem is an error. For `burndeck doctor` and tests.
 - **Lenient**: `Config::load_lenient(path)`, `Config::from_toml_lenient(text) -> Result<(Config, Vec<String>), ConfigError>`. Only broken TOML syntax (or I/O) is an error; otherwise the result is a valid config plus one Korean warning per repair: an unreadable key in `[general]` / `[rail]` falls back to its default; an account with a missing / malformed / unknown `id` or `provider`, or a duplicate `id`, is skipped; an unreadable optional account key falls back to its default (unknown `source` -> `official`); empty `initial` comes from the label, a long one is cut; out-of-range `poll_minutes` and blank paths are dropped. Malformed path, polling permission or active refresh fields disable polling for the repaired account. The rail uses this at startup. Strict hot reload preserves the previous configuration on errors. The CLI uses strict loading.
 - `.to_toml()`, `.to_toml_with_help()` (`CONFIG_HELP` comment block + TOML), `.validate()`.
-- `.save(path)` (validates, atomic) **replaces the whole file**: comments and unknown keys are lost. It is only for creating the first config. **The app never rewrites `config.toml`**; what it changes at run time goes into `UiState`.
+- Use `.save(path)` for first-run creation. It replaces the whole file.
+- For settings edits, `.update_toml_preserving(existing)` returns validated TOML with account fields patched by ID, retaining comments and extension tables. Settings passes the original bytes to .save_preserving_if_unchanged(path, expected_on_disk) and uses the returned bytes for the next edit. `.save_preserving(path)` atomically saves the result and keeps the first original in `config.toml.bak`. Quick menu changes still go into `UiState`.
+- Display choices default to the first listed variant. Idle opacity defaults to 88 and accepts 60 through 100. All three display flags default to true.
 - `UiState::load(path) -> UiState` (never fails: missing / damaged file = empty, an unreadable field = `None`), `.save(path)` (atomic JSON), `Rail::overlaid(&UiState) -> Rail` (stored values win over the config).
 - Validation (all problems reported at once): id `[a-z0-9][a-z0-9_-]*`, at most 32 chars, unique; `initial` 1 or 2 characters; `poll_minutes` `1..=1440`; `config_dir` / `exe` / `primary_scope` not blank when present.
 - `primary_scope`: which pool the ring, the pace and the history follow when the provider reports several (Antigravity `"gemini"` / `"3p"`). Unset: the default selection rule.

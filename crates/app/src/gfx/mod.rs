@@ -28,8 +28,8 @@ use windows::Foundation::Numerics::Matrix3x2;
 use windows::Win32::Foundation::{HANDLE, RECT};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_BEZIER_SEGMENT, D2D1_COLOR_F, D2D1_FIGURE_BEGIN_FILLED,
-    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN, D2D1_PIXEL_FORMAT,
-    D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
+    D2D1_FIGURE_BEGIN_HOLLOW, D2D1_FIGURE_END_CLOSED, D2D1_FIGURE_END_OPEN,
+    D2D1_FILL_MODE_ALTERNATE, D2D1_PIXEL_FORMAT, D2D_POINT_2F, D2D_RECT_F, D2D_SIZE_F,
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory, ID2D1PathGeometry, ID2D1SolidColorBrush,
@@ -322,6 +322,20 @@ pub struct Canvas<'a> {
 }
 
 impl Canvas<'_> {
+    /// Logical coordinates for the settings window and its nested rail preview.
+    pub(crate) fn transform(&self, scale: f32, x: f32, y: f32) {
+        // SAFETY: the target is valid throughout this painting pass.
+        unsafe {
+            self.target.SetTransform(&Matrix3x2 {
+                M11: scale,
+                M22: scale,
+                M31: x,
+                M32: y,
+                ..Matrix3x2::identity()
+            });
+        }
+    }
+
     fn brush(&self, color: Color) -> &ID2D1SolidColorBrush {
         // SAFETY: the brush belongs to this canvas's target.
         unsafe { self.brush.SetColor(&d2d_color(color)) };
@@ -475,6 +489,8 @@ impl Canvas<'_> {
         unsafe {
             let geometry = self.gfx.d2d.CreatePathGeometry()?;
             let sink = geometry.Open()?;
+            // SVG even-odd fill, including the holes in the OpenAI mark.
+            sink.SetFillMode(D2D1_FILL_MODE_ALTERNATE);
             let mut open = false;
             for seg in &path.segs {
                 match *seg {

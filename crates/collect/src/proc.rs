@@ -5,10 +5,11 @@
 //! when the job handle is closed. Nothing started here can outlive the call
 //! (or the [`Session`]) that started it, even if burndeck itself crashes.
 //!
-//! Two modes:
+//! Modes:
 //!
 //! - [`run`]: start, optionally feed stdin, close stdin, collect stdout
 //!   (size-capped) until the process exits or the timeout passes.
+//! - `run_streamed`: close stdin and inspect both streams line by line.
 //! - [`Session`]: an interactive line-delimited JSON conversation: write a
 //!   line, read lines until a predicate matches or a deadline passes.
 //!
@@ -342,6 +343,45 @@ impl Output {
 /// child started is gone when it returns.
 pub fn run(cmd: &Cmd) -> Result<Output, ProcError> {
     run_inner(cmd, &mut |_| {})
+}
+
+/// Observe bounded lines on both reader threads without retaining output.
+/// Readers finish before this returns. None means the deadline expired.
+pub(crate) fn run_streamed(
+    cmd: &Cmd,
+    on_line: impl Fn(&[u8]) + Sync,
+) -> Result<Option<i32>, ProcError> {
+    let started = Instant::now();
+    let (mut child, job) = spawn_in_job(cmd)?;
+    drop(child.stdin.take());
+    let read = |pipe: Box<dyn Read + Send>| {
+        split_lines(BufReader::new(pipe), 32 * 1024, |line| {
+            on_line(&line);
+            true
+        });
+    };
+    std::thread::scope(|scope| {
+        let pipes: [Box<dyn Read + Send>; 2] = [
+            Box::new(child.stdout.take().expect("piped stdout")),
+            Box::new(child.stderr.take().expect("piped stderr")),
+        ];
+        for pipe in pipes {
+            if let Err(error) = std::thread::Builder::new().spawn_scoped(scope, move || read(pipe))
+            {
+                job.terminate();
+                return Err(ProcError::Spawn(error.kind()));
+            }
+        }
+        let exited = wait_exit(&child, cmd.timeout.saturating_sub(started.elapsed()));
+        // Also close pipes held by descendants before joining the readers.
+        job.terminate();
+        if !exited {
+            wait_exit(&child, KILL_WAIT);
+            return Ok(None);
+        }
+        let status = child.wait().map_err(|e| ProcError::Spawn(e.kind()))?;
+        Ok(Some(status.code().unwrap_or(1)))
+    })
 }
 
 fn run_inner(cmd: &Cmd, before_kill: &mut dyn FnMut(&Job)) -> Result<Output, ProcError> {

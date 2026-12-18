@@ -6,28 +6,30 @@ use windows::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, HANDLE, HWND, LPARAM, POINT,
     RECT, WPARAM,
 };
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{
-    GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, HMONITOR, MONITORINFO,
-    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    GetMonitorInfoW, MonitorFromPoint, MonitorFromRect, MonitorFromWindow, HMONITOR, MONITORINFO,
+    MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
 };
 use windows::Win32::System::Console::{
     AttachConsole, GetStdHandle, ATTACH_PARENT_PROCESS, STD_OUTPUT_HANDLE,
 };
 use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-use windows::Win32::System::Threading::CreateMutexW;
+use windows::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 use windows::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
 use windows::Win32::UI::HiDpi::{
     GetDpiForMonitor, GetDpiForWindow, GetSystemMetricsForDpi, SetProcessDpiAwarenessContext,
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, MDT_EFFECTIVE_DPI,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, MessageBoxW, PostMessageW,
+    FindWindowW, GetClassNameW, GetCursorPos, GetForegroundWindow, GetSystemMetrics, GetWindowRect,
+    GetWindowThreadProcessId, IsIconic, IsWindowVisible, IsZoomed, MessageBoxW, PostMessageW,
     RegisterWindowMessageW, SetForegroundWindow, WindowFromPoint, MB_ICONERROR, MB_OK, SM_CXDRAG,
-    SM_CXSMICON,
+    SM_CXSMICON, WS_CAPTION, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
 };
 
-use super::window::wide;
+use super::window::{wide, window_styles};
 use crate::geom::IRect;
 
 const BASE_DPI: u32 = 96;
@@ -47,14 +49,14 @@ fn irect(rect: RECT) -> IRect {
     IRect::new(rect.left, rect.top, rect.right, rect.bottom)
 }
 
-fn monitor_work_area(monitor: HMONITOR) -> Option<IRect> {
+fn monitor_info(monitor: HMONITOR) -> Option<MONITORINFO> {
     let mut info = MONITORINFO {
         cbSize: std::mem::size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
     // SAFETY: the structure is a local with its size set.
     let ok = unsafe { GetMonitorInfoW(monitor, &mut info).as_bool() };
-    ok.then(|| irect(info.rcWork))
+    ok.then_some(info)
 }
 
 fn monitor_dpi(monitor: HMONITOR) -> u32 {
@@ -82,14 +84,14 @@ fn monitor_of(rect: IRect) -> HMONITOR {
 /// Work area (the monitor minus taskbars) of the monitor that holds most of
 /// `rect`, or of the nearest one. `None` only if the system gives no answer.
 pub fn work_area_of(rect: IRect) -> Option<IRect> {
-    monitor_work_area(monitor_of(rect))
+    monitor_info(monitor_of(rect)).map(|info| irect(info.rcWork))
 }
 
 /// Work area of the primary monitor.
 pub fn primary_work_area() -> Option<IRect> {
     // SAFETY: plain call.
     let monitor = unsafe { MonitorFromPoint(POINT { x: 0, y: 0 }, MONITOR_DEFAULTTOPRIMARY) };
-    monitor_work_area(monitor)
+    monitor_info(monitor).map(|info| irect(info.rcWork))
 }
 
 /// DPI of the monitor that holds most of `rect` (96 = 100 %).
@@ -203,6 +205,93 @@ pub fn foreground_window() -> Option<HWND> {
     (!hwnd.is_invalid()).then_some(hwnd)
 }
 
+struct WindowFullscreenInfo<'a> {
+    visible: bool,
+    minimized: bool,
+    own_process: bool,
+    cloaked: bool,
+    class: &'a str,
+    style: u32,
+    ex_style: u32,
+    zoomed: bool,
+    same_monitor: bool,
+    window: IRect,
+    monitor: IRect,
+}
+
+fn is_fullscreen_window(info: &WindowFullscreenInfo<'_>) -> bool {
+    let shell_classes = [
+        "Progman",
+        "WorkerW",
+        "Shell_TrayWnd",
+        "Shell_SecondaryTrayWnd",
+    ];
+    let overlay = WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    let (win, mon) = (info.window, info.monitor);
+    info.visible
+        && !info.minimized
+        && !info.own_process
+        && !info.cloaked
+        && !shell_classes.iter().any(|name| info.class.eq_ignore_ascii_case(name))
+        && info.ex_style & overlay.0 == 0
+        && info.same_monitor
+        && win.left <= mon.left
+        && win.top <= mon.top
+        && win.right >= mon.right
+        && win.bottom >= mon.bottom
+        // An ordinary maximized frame can cover a monitor with an auto-hidden taskbar.
+        && !(info.zoomed && info.style & WS_CAPTION.0 == WS_CAPTION.0)
+}
+
+/// Explorer can announce fullscreen for a background overlay or another display.
+/// Only yield the rail to the foreground application on its own monitor.
+pub fn has_fullscreen_foreground(rail_rect: IRect) -> bool {
+    let Some(fg) = foreground_window() else {
+        return false;
+    };
+    let mut pid = 0;
+    let mut class = [0u16; 256];
+    let mut rect = RECT::default();
+    let mut cloak_flags = 0u32;
+    // SAFETY: read-only window queries. All output buffers are local and
+    // sized for the requested attributes. The window may disappear mid-query.
+    unsafe {
+        let monitor = MonitorFromWindow(fg, MONITOR_DEFAULTTONULL);
+        if monitor.is_invalid() || GetWindowThreadProcessId(fg, Some(&mut pid)) == 0 {
+            return false;
+        }
+        let Some(info) = monitor_info(monitor) else {
+            return false;
+        };
+        let len = GetClassNameW(fg, &mut class);
+        if len == 0 || GetWindowRect(fg, &mut rect).is_err() {
+            return false;
+        }
+        let cloaked = DwmGetWindowAttribute(
+            fg,
+            DWMWA_CLOAKED,
+            std::ptr::addr_of_mut!(cloak_flags).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+        .is_ok()
+            && cloak_flags != 0;
+        let (style, ex_style) = window_styles(fg);
+        is_fullscreen_window(&WindowFullscreenInfo {
+            visible: IsWindowVisible(fg).as_bool(),
+            minimized: IsIconic(fg).as_bool(),
+            own_process: pid == GetCurrentProcessId(),
+            cloaked,
+            class: &String::from_utf16_lossy(&class[..len as usize]),
+            style,
+            ex_style,
+            zoomed: IsZoomed(fg).as_bool(),
+            same_monitor: monitor == monitor_of(rail_rect),
+            window: irect(rect),
+            monitor: irect(info.rcMonitor),
+        })
+    }
+}
+
 /// Ask for `hwnd` to become the foreground window. The system may refuse.
 pub fn set_foreground(hwnd: HWND) -> bool {
     // SAFETY: plain call.
@@ -271,6 +360,126 @@ impl Drop for SingleInstance {
         // SAFETY: the handle is owned by this value and closed once.
         unsafe {
             let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        WS_BORDER, WS_DLGFRAME, WS_EX_LAYERED, WS_POPUP,
+    };
+
+    fn fullscreen() -> WindowFullscreenInfo<'static> {
+        let monitor = IRect::new(-1920, 80, 0, 1160);
+        WindowFullscreenInfo {
+            visible: true,
+            minimized: false,
+            own_process: false,
+            cloaked: false,
+            class: "Game",
+            style: WS_POPUP.0,
+            ex_style: 0,
+            zoomed: false,
+            same_monitor: true,
+            window: monitor,
+            monitor,
+        }
+    }
+
+    #[test]
+    fn fullscreen_requires_coverage_of_every_monitor_edge() {
+        let mut app = fullscreen();
+        for window in [
+            IRect::new(-1600, 200, -500, 800),
+            IRect::new(-1919, 80, 0, 1160),
+            IRect::new(-1920, 81, 0, 1160),
+            IRect::new(-1920, 80, -1, 1160),
+            IRect::new(-1920, 80, 0, 1159),
+        ] {
+            app.window = window;
+            assert!(!is_fullscreen_window(&app), "{window:?}");
+        }
+        app.window = IRect::new(-1928, 72, 8, 1168);
+        assert!(is_fullscreen_window(&app));
+    }
+
+    #[test]
+    fn fullscreen_accepts_borderless_games_f11_and_uncloaked_uwp() {
+        let mut app = fullscreen();
+        assert!(is_fullscreen_window(&app));
+        app.zoomed = true;
+        for style in [0, WS_BORDER.0, WS_DLGFRAME.0] {
+            app.style = style;
+            assert!(is_fullscreen_window(&app));
+        }
+        // Auto-hidden taskbar: even a normal maximized frame covers rcMonitor.
+        app.style = WS_CAPTION.0;
+        assert!(!is_fullscreen_window(&app));
+        app.zoomed = false;
+        app.class = "ApplicationFrameWindow";
+        assert!(is_fullscreen_window(&app));
+        app.cloaked = true;
+        assert!(!is_fullscreen_window(&app));
+    }
+
+    #[test]
+    fn fullscreen_rejects_cursor_overlays_and_each_excluded_style() {
+        let mut app = fullscreen();
+        for style in [
+            WS_EX_TRANSPARENT,
+            WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW,
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
+        ] {
+            app.ex_style = style.0;
+            assert!(!is_fullscreen_window(&app));
+        }
+        app.ex_style = WS_EX_LAYERED.0;
+        assert!(is_fullscreen_window(&app));
+    }
+
+    #[test]
+    fn fullscreen_rejects_desktop_and_taskbars() {
+        for class in [
+            "Progman",
+            "WorkerW",
+            "Shell_TrayWnd",
+            "Shell_SecondaryTrayWnd",
+            "PROGMAN",
+        ] {
+            assert!(
+                !is_fullscreen_window(&WindowFullscreenInfo {
+                    class,
+                    ..fullscreen()
+                }),
+                "{class}"
+            );
+        }
+    }
+
+    #[test]
+    fn fullscreen_requires_visible_external_window_on_rail_monitor() {
+        for app in [
+            WindowFullscreenInfo {
+                visible: false,
+                ..fullscreen()
+            },
+            WindowFullscreenInfo {
+                minimized: true,
+                ..fullscreen()
+            },
+            WindowFullscreenInfo {
+                own_process: true,
+                ..fullscreen()
+            },
+            WindowFullscreenInfo {
+                same_monitor: false,
+                ..fullscreen()
+            },
+        ] {
+            assert!(!is_fullscreen_window(&app));
         }
     }
 }

@@ -46,7 +46,7 @@ impl View {
 }
 
 /// Tooltip of the notification-area icon: the account to use now.
-pub(super) fn tray_tip(board: &burndeck_core::Board) -> String {
+fn tooltip(board: &burndeck_core::Board, display: layout::DisplayPrefs) -> String {
     match &board.capsule {
         Some(capsule) => format!(
             "burndeck{}{} {}{}{}",
@@ -54,15 +54,16 @@ pub(super) fn tray_tip(board: &burndeck_core::Board) -> String {
             fmt::NEXT_HEADING,
             capsule.title,
             fmt::SEP,
-            draw::model::qualified(&board.accounts[capsule.index], &capsule.sub)
+            draw::model::capsule_sub(&board.accounts[capsule.index], capsule, display)
         ),
         None => format!("burndeck{}{}", fmt::SEP, draw::model::empty_title(board)),
     }
 }
 
 impl App {
-    fn scene(&self) -> Scene<'_> {
+    pub(super) fn scene(&self) -> Scene<'_> {
         Scene {
+            display: self.display(),
             board: &self.board,
             clock: self.clock,
             next_poll: self.next_poll,
@@ -126,6 +127,10 @@ impl App {
         }
         let mut limits = layout::Limits::work(self.work);
         let mut panel = layout::panel_in(&self.board, rail, limits, self.scroll);
+        if panel.rail.side.is_some() {
+            return draw::paint_panel(&self.gfx, &scene, panel, &state)
+                .map(|(s, l)| (s, View::Panel(Box::new(l))));
+        }
         let below = self.work.bottom - self.anchor.1;
         let above = self.anchor.1 + panel.rail.body.h as i32 - self.work.top;
         let up = self
@@ -238,7 +243,9 @@ impl App {
         let rail_bottom = rail_top + rail.body.h as i32;
         let mut limits = layout::Limits::work(work);
         let side = (work.bottom - rail_bottom).max(rail_top - work.top) - gap;
-        if side >= 125 {
+        if rail.side.is_some() {
+            limits.width -= rail.body.w + gap as f32;
+        } else if side >= 125 {
             limits.height = side as f32;
         }
         let rendered = draw::hover_in(
@@ -326,7 +333,7 @@ impl App {
             return;
         }
         let tip = self.config_problem.map_or_else(
-            || tray_tip(&self.board),
+            || tooltip(&self.board, self.display()),
             |message| format!("burndeck · {message}"),
         );
         let shown = (TrayMark::of(&self.board), tip);
@@ -351,7 +358,11 @@ impl App {
         let mark = TrayMark::of(&self.board);
         let surface = draw::tray_surface(&self.gfx, &mark, size).ok()?;
         let as_icon = surface.to_icon().is_ok();
-        Some((surface.to_bitmap(), as_icon, tray_tip(&self.board)))
+        Some((
+            surface.to_bitmap(),
+            as_icon,
+            tooltip(&self.board, self.display()),
+        ))
     }
 }
 
@@ -362,6 +373,7 @@ mod tests {
 
     #[test]
     fn the_tooltip_names_the_next_account() {
+        let tray_tip = |b: &burndeck_core::Board| tooltip(b, Default::default());
         assert_eq!(
             tray_tip(&demo::board(Variant::Mockup)),
             "burndeck · 지금 Claude B · 62% 남음 · 1일 3시간"

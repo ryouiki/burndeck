@@ -17,6 +17,8 @@
 //! - an expired token gives [`FetchError::expired`] without a network call;
 //! - a child process has no console window, a hard timeout and is killed as
 //!   a whole tree.
+//!
+//! [`login`] is a separate, explicit user action. No collector invokes it.
 
 pub mod antigravity;
 pub mod claude;
@@ -25,6 +27,7 @@ pub mod detect;
 pub mod exe;
 pub mod grok;
 pub mod http;
+pub mod login;
 pub mod proc;
 pub mod util;
 

@@ -21,6 +21,7 @@ mod launch;
 pub mod place;
 mod present;
 mod selftest;
+pub(crate) mod settings;
 pub mod state;
 
 pub use crate::paths::Paths;
@@ -29,7 +30,7 @@ pub use selftest::self_test;
 
 use std::path::PathBuf;
 
-use burndeck_core::{Board, Dock, EpochSecs, LocalClock, Position};
+use burndeck_core::{Board, Dock, EpochSecs, LocalClock, Position, RailDensity, ThemePref};
 
 use crate::draw::TrayMark;
 use crate::geom::IRect;
@@ -74,9 +75,12 @@ const ID_CONFIG: u32 = 2;
 const ID_GHOST: u32 = 3;
 const ID_AUTOSTART: u32 = 4;
 const ID_QUIT: u32 = 5;
+const ID_SETTINGS: u32 = 6;
+const ID_DENSITY: u32 = 7;
 
 pub const MENU_REFRESH: &str = "지금 새로고침";
-pub const MENU_CONFIG: &str = "설정 파일 열기";
+pub const MENU_SETTINGS: &str = "설정...";
+pub const MENU_CONFIG: &str = "설정 파일 열기 (config.toml)";
 pub const MENU_GHOST: &str = "유령 모드 (Ctrl+Alt+B로 해제)";
 pub const MENU_AUTOSTART: &str = "Windows 시작 시 실행";
 pub const MENU_QUIT: &str = "종료";
@@ -85,6 +89,8 @@ pub const MENU_QUIT: &str = "종료";
 /// off that would touch the user's desktop beyond the windows themselves.
 #[derive(Debug, Clone)]
 pub struct Options {
+    /// Demo and scripted runs have no authority to change machine settings.
+    pub is_demo: bool,
     /// Window class of the rail's body window.
     pub class: String,
     /// The file "설정 파일 열기" opens.
@@ -103,7 +109,7 @@ pub struct Options {
     pub take_focus: bool,
     /// Keep a copy of every bitmap handed to `UpdateLayeredWindow`.
     pub capture: bool,
-    /// A fixed theme; `None` follows the Windows app theme.
+    /// A fixed theme overrides the configured theme.
     pub theme: Option<ThemeKind>,
 }
 
@@ -137,6 +143,7 @@ struct Press {
 
 pub struct App {
     options: Options,
+    settings: Option<Box<settings::Settings>>,
     gfx: Gfx,
     model: Shared,
     rail: Layer,
@@ -204,6 +211,14 @@ pub struct App {
     quitting: bool,
 }
 
+fn resolve_theme(cli: Option<ThemeKind>, pref: ThemePref) -> ThemeKind {
+    cli.unwrap_or_else(|| match pref {
+        ThemePref::System => system_theme(),
+        ThemePref::Dark => ThemeKind::Dark,
+        ThemePref::Light => ThemeKind::Light,
+    })
+}
+
 fn system_theme() -> ThemeKind {
     // Windows without the value (before the setting existed) is light.
     match win::apps_use_light_theme() {
@@ -232,7 +247,7 @@ impl App {
             .map_err(|e| format!("창을 만들 수 없습니다: {e}"))?;
         let card = Layer::create(&format!("{}.card", options.class), "")
             .map_err(|e| format!("창을 만들 수 없습니다: {e}"))?;
-        let rail_config = model.read(|m| m.config.rail.clone());
+        let rail_config = model.read(|m| m.displayed_config().rail.clone());
         let stored = options
             .state_path
             .as_deref()
@@ -240,9 +255,10 @@ impl App {
             .unwrap_or_default();
         let settings = rail_config.overlaid(&stored.ui);
         let snapshot = model.snapshot(system_millis(), system_clock());
-        let theme = options.theme.unwrap_or_else(system_theme);
+        let theme = resolve_theme(options.theme, settings.theme);
 
         let mut app = App {
+            settings: None,
             options,
             gfx,
             model: model.clone(),
@@ -327,13 +343,13 @@ impl App {
             win::appbar_register(hwnd, WM_APPBAR);
         }
         self.arm_minute_timer();
-        self.rail_dirty = true;
-        self.flush();
-        self.rail.stack(true);
+        self.apply_visibility();
     }
 
     fn should_show(&self) -> bool {
-        !self.hidden_by_user && !self.fullscreen && !self.quitting
+        !self.hidden_by_user
+            && !(self.fullscreen && self.rail_config.hide_in_fullscreen)
+            && !self.quitting
     }
 
     /// Size of the collapsed rail's body at the current scale.
@@ -347,12 +363,19 @@ impl App {
         IRect::from_size(self.anchor.0, self.anchor.1, w, h)
     }
 
+    fn display(&self) -> layout::DisplayPrefs {
+        let mut settings = self.rail_config.overlaid(&self.stored.ui);
+        settings.dock = self.dock;
+        layout::DisplayPrefs::from(&settings)
+    }
+
     fn strip_layout(&self) -> layout::RailLayout {
-        layout::rail_in(
+        layout::rail_with(
             &self.board,
             self.scale,
             layout::Limits::work(self.work),
             self.rail_first,
+            self.display(),
         )
     }
 
@@ -411,9 +434,13 @@ impl App {
     /// work area, the app theme, who has the focus) and follow it.
     fn sync(&mut self) {
         let scale = App::scale_at(self.rail_body_rect());
-        let theme = self.options.theme.unwrap_or_else(system_theme);
+        let theme = resolve_theme(self.options.theme, self.rail_config.theme);
         let work = self.work_area();
         self.sync_layout(work, scale, theme);
+        // A display change can move the hidden rail off the fullscreen monitor.
+        if self.fullscreen && self.options.appbar {
+            self.update_fullscreen(true);
+        }
         if self.focused && win::foreground_window() != Some(self.rail.body()) {
             self.deactivated();
         }
@@ -427,6 +454,7 @@ impl App {
             changed = true;
         }
         if theme != self.theme {
+            self.invalidate_settings();
             self.theme = theme;
             changed = true;
         }
@@ -451,26 +479,28 @@ impl App {
             self.config_problem = snapshot.config_problem;
             self.update_tray(false);
         }
-        let rail = self.model.read(|m| m.config.rail.clone());
-        if self.rail_config != rail {
+        let rail = self.model.read(|m| m.displayed_config().rail.clone());
+        let was_visible = self.should_show();
+        let settings_changed = self.rail_config != rail;
+        if settings_changed {
             self.stored.reconcile(&self.rail_config, &rail);
             let placement_changed =
                 self.rail_config.position != rail.position || self.rail_config.dock != rail.dock;
             self.rail_config = rail;
             self.save_state();
             let settings = self.rail_config.overlaid(&self.stored.ui);
+            self.theme = resolve_theme(self.options.theme, settings.theme);
+            self.reset_strip();
             if placement_changed {
                 self.dock = settings.dock;
                 self.place_initially(settings.position);
-                self.drag_above = None;
-                self.rail_dirty = true;
-                self.card_dirty = self.card_for.is_some();
             }
             self.apply_ghost(settings.ghost);
         }
         let board = snapshot.board;
         let resized = board.accounts.len() != self.board.accounts.len();
-        let changed = self.render_failed
+        let changed = settings_changed
+            || self.render_failed
             || self.refreshing != snapshot.refreshing
             || if self.expanded {
                 self.retry_minutes != snapshot.retry_minutes
@@ -479,7 +509,7 @@ impl App {
                     || board != self.board
             } else {
                 let scale = self.view.as_ref().map_or(self.scale, |v| v.rail().scale);
-                !crate::draw::model::same_rail(&self.board, &board, scale)
+                !crate::draw::model::same_strip(&self.board, &board, scale, self.display())
             };
         let card_changed = self.card_for.is_some_and(|i| {
             board.accounts.get(i) != self.board.accounts.get(i)
@@ -502,7 +532,11 @@ impl App {
             self.rail_dirty = true;
         }
         self.card_dirty |= self.card_for.is_some() && (changed || card_changed);
+        if was_visible != self.should_show() {
+            self.apply_visibility();
+        }
         self.update_tray(false);
+        self.invalidate_settings();
     }
 
     /// One wake-up a minute, just after the minute turns: captions count
@@ -545,23 +579,32 @@ impl App {
             label: label.to_string(),
             checked,
         };
-        Reply::Menu {
-            entries: vec![
-                item(ID_REFRESH, MENU_REFRESH, false),
-                item(ID_CONFIG, MENU_CONFIG, false),
-                MenuEntry::Separator,
-                item(ID_GHOST, MENU_GHOST, self.ghost),
-                item(
-                    ID_AUTOSTART,
-                    MENU_AUTOSTART,
-                    win::autostart_enabled(AUTOSTART_NAME),
-                ),
-                MenuEntry::Separator,
-                item(ID_QUIT, MENU_QUIT, false),
-            ],
-            x,
-            y,
+        let mut entries = vec![
+            item(ID_REFRESH, MENU_REFRESH, false),
+            item(ID_SETTINGS, MENU_SETTINGS, false),
+            item(
+                ID_DENSITY,
+                match self.display().density {
+                    RailDensity::Standard => "표시 형태: 표준",
+                    RailDensity::Slim => "표시 형태: 슬림",
+                    RailDensity::Capsule => "표시 형태: 캡슐만",
+                },
+                false,
+            ),
+            MenuEntry::Separator,
+            item(ID_GHOST, MENU_GHOST, self.ghost),
+            item(
+                ID_AUTOSTART,
+                MENU_AUTOSTART,
+                win::autostart_enabled(AUTOSTART_NAME),
+            ),
+            MenuEntry::Separator,
+            item(ID_QUIT, MENU_QUIT, false),
+        ];
+        if !self.options.is_demo {
+            entries.insert(2, item(ID_CONFIG, MENU_CONFIG, false));
         }
+        Reply::Menu { entries, x, y }
     }
 
     fn tray_event(&mut self, lparam: isize) -> Reply {
@@ -588,11 +631,25 @@ impl App {
         self.apply_visibility();
     }
 
+    fn update_fullscreen(&mut self, entering: bool) {
+        // The self-test sends synthetic notifications without an appbar.
+        let next = entering
+            && (!self.options.appbar || win::has_fullscreen_foreground(self.rail_body_rect()));
+        if self.fullscreen != next {
+            self.fullscreen = next;
+            self.apply_visibility();
+        }
+    }
+
     fn apply_visibility(&mut self) {
         if self.should_show() {
+            let was_visible = self.rail.is_visible();
             self.rail_dirty = true;
             self.flush();
-            self.rail.stack(true);
+            // A newly shown layer already stacked its body and shadow.
+            if was_visible && self.rail.is_visible() {
+                self.rail.stack(true);
+            }
         } else if self.rail.is_visible() {
             self.hide_card();
             self.inside = false;
@@ -605,8 +662,27 @@ impl App {
         self.model.request_refresh();
     }
 
+    fn reset_strip(&mut self) {
+        self.hide_card();
+        self.hover = Hit::None;
+        self.rail_first = 0;
+        self.drag_above = None;
+        self.rail_dirty = true;
+    }
+
+    fn cycle_density(&mut self) {
+        self.stored.ui.density = Some(match self.display().density {
+            RailDensity::Standard => RailDensity::Slim,
+            RailDensity::Slim => RailDensity::Capsule,
+            RailDensity::Capsule => RailDensity::Standard,
+        });
+        self.reset_strip();
+        self.reseat();
+        self.save_state();
+    }
+
     pub(crate) fn open_config(&self) {
-        if !win::open_file(&self.options.config_path) {
+        if !self.options.is_demo && !win::open_file(&self.options.config_path) {
             win::debug_log("the config file could not be opened");
         }
     }
@@ -656,21 +732,17 @@ impl App {
 
     /// Write or remove the "start with Windows" value for this executable.
     fn toggle_autostart(&mut self) {
+        if self.options.is_demo {
+            return;
+        }
         let enable = !win::autostart_enabled(AUTOSTART_NAME);
-        let command = std::env::current_exe()
-            .ok()
-            .map(|exe| format!("\"{}\"", exe.display()));
-        let done = match (enable, command) {
-            (true, Some(command)) => win::set_autostart(AUTOSTART_NAME, Some(&command)),
-            (true, None) => false,
-            (false, _) => win::set_autostart(AUTOSTART_NAME, None),
-        };
-        if !done {
+        if crate::worker::autostart::change(enable, || Ok(())).is_err() {
             win::debug_log("the autostart setting could not be changed");
         }
     }
 
     fn save_state(&self) {
+        self.invalidate_settings();
         let Some(path) = self.options.state_path.as_deref() else {
             return;
         };
@@ -686,6 +758,7 @@ impl App {
             return;
         }
         self.quitting = true;
+        self.settings.take();
         if self.hotkey {
             win::ghost_hotkey(self.rail.body(), false);
             self.hotkey = false;
@@ -770,8 +843,7 @@ impl App {
             WM_TRAY => return self.tray_event(m.lparam),
             WM_APPBAR => {
                 if m.wparam == win::ABN_FULLSCREENAPP {
-                    self.fullscreen = m.lparam != 0;
-                    self.apply_visibility();
+                    self.update_fullscreen(m.lparam != 0);
                 }
             }
             msg::CLOSE => self.quit(),
@@ -908,6 +980,8 @@ impl Handler for App {
             self.rail_message(m)
         } else if m.hwnd == self.card.body() {
             self.card_message(m)
+        } else if self.settings.as_ref().is_some_and(|s| s.hwnd() == m.hwnd) {
+            self.settings_message(m)
         } else {
             Reply::Default
         };
@@ -918,6 +992,8 @@ impl Handler for App {
     fn menu_choice(&mut self, id: Option<u32>) {
         match id {
             Some(ID_REFRESH) => self.refresh(),
+            Some(ID_SETTINGS) => self.open_settings(None),
+            Some(ID_DENSITY) => self.cycle_density(),
             Some(ID_CONFIG) => self.open_config(),
             Some(ID_GHOST) => self.set_ghost(!self.ghost),
             Some(ID_AUTOSTART) => self.toggle_autostart(),

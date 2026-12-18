@@ -35,11 +35,12 @@ fn paint_queue_row(
     ink: &Ink<'_>,
     account: &AccountView,
     row: &QueueRowLayout,
+    multi_provider: bool,
 ) {
     if let Some(rank) = account.rank {
         parts::rank_badge(canvas, ink, row.badge, rank, false);
     }
-    parts::chip(canvas, ink, row.chip, account);
+    parts::chip(canvas, ink, row.chip, account, multi_provider);
     let name_style = if account.rank == Some(1) {
         ink.strong(ink.p.fg)
     } else {
@@ -91,9 +92,9 @@ fn paint_table_row(
         parts::bar(canvas, ink, row.long_bar, &model::extra_gauge(account, w));
         canvas.text(
             &if w.estimated {
-                value_text(Some(w))
+                value_text(Some(w), scene.display.metric)
             } else {
-                fmt::percent_opt(w.used)
+                model::percent(w.used, scene.display.metric)
             },
             row.long_value,
             Align::Right,
@@ -102,7 +103,13 @@ fn paint_table_row(
         canvas.text(&reset_text(scene, w, false), row.reset, Align::Left, &small);
         return;
     }
-    parts::chip(canvas, ink, row.chip, account);
+    parts::chip(
+        canvas,
+        ink,
+        row.chip,
+        account,
+        scene.multi_provider(account.provider),
+    );
     let name_style = ink.body(ink.p.fg);
     let mut name = row.name;
     if let Some(plan) = account.plan.as_deref().filter(|p| !p.trim().is_empty()) {
@@ -119,7 +126,7 @@ fn paint_table_row(
             let text = if locked {
                 fmt::LOCKED.to_string()
             } else {
-                value_text(Some(short))
+                value_text(Some(short), scene.display.metric)
             };
             let color = if locked {
                 ink.p.violet
@@ -167,9 +174,9 @@ fn paint_table_row(
     // Without a long window the dotted bar says it all.
     let long_text = long.map_or_else(String::new, |w| {
         if w.estimated {
-            value_text(Some(w))
+            value_text(Some(w), scene.display.metric)
         } else {
-            fmt::percent_opt(w.used)
+            model::percent(w.used, scene.display.metric)
         }
     });
     let long_color = if gauge.texture == Texture::Solid && long.is_some() {
@@ -257,7 +264,7 @@ fn paint_footer(
             let label = if button == FooterButton::Refresh {
                 "전체 새로고침"
             } else {
-                "설정 파일 열기"
+                "설정"
             };
             canvas.text(label, *rect, Align::Center, &ink.small(ink.p.fg));
             continue;
@@ -300,7 +307,13 @@ pub fn paint(canvas: &Canvas<'_>, scene: &Scene<'_>, l: &PanelLayout, state: &Vi
     );
     for row in &l.queue_rows {
         if let Some(account) = scene.board.accounts.get(row.index) {
-            paint_queue_row(canvas, &ink, account, row);
+            paint_queue_row(
+                canvas,
+                &ink,
+                account,
+                row,
+                scene.multi_provider(account.provider),
+            );
         }
     }
     if let Some(rect) = l.queue_empty {
@@ -336,8 +349,13 @@ pub fn paint(canvas: &Canvas<'_>, scene: &Scene<'_>, l: &PanelLayout, state: &Vi
 
     let head = ink.pill(ink.p.muted);
     canvas.text(HEAD_ACCOUNT, l.table_head.name, Align::Left, &head);
-    canvas.text(HEAD_SHORT, l.table_head.short, Align::Left, &head);
-    canvas.text(HEAD_LONG, l.table_head.long, Align::Left, &head);
+    let (short, long) = match scene.display.metric {
+        burndeck_core::MetricDisplay::Auto => (HEAD_SHORT, HEAD_LONG),
+        burndeck_core::MetricDisplay::Remaining => ("5시간 남음", "한도 남음"),
+        burndeck_core::MetricDisplay::Used => ("5시간 사용", "한도 사용"),
+    };
+    canvas.text(short, l.table_head.short, Align::Left, &head);
+    canvas.text(long, l.table_head.long, Align::Left, &head);
     canvas.text(HEAD_RESET, l.table_head.reset, Align::Left, &head);
     canvas.text(HEAD_STATUS, l.table_head.status, Align::Right, &head);
     for row in &l.table_rows {

@@ -9,7 +9,7 @@
 //! burndeck --demo [variant]         the rail, on demo data
 //! burndeck --self-test <dir> [--demo <variant>]
 //!                                   scripted run of the real windows; PNGs into <dir>
-//! burndeck --render-png <file> --view rail|hover|panel
+//! burndeck --render-png <file> --view rail|hover|panel|settings|settings-display|rail-slim
 //!          [--theme dark|light] [--scale 1.0] [--demo <variant>] [--hover <index>]
 //!          [--backdrop none|grey|light|dark|wallpaper|#RRGGBB] [--active] [--pinned] [--ghost]
 //!          [--zoom 1..8]
@@ -17,7 +17,7 @@
 //!
 
 mod commands;
-mod setup;
+pub(crate) mod setup;
 pub use commands::{doctor, fetch, statusline};
 pub use setup::claude_setup;
 
@@ -94,13 +94,13 @@ pub const USAGE: &str = "\
   burndeck --demo [이름]         가상의 데이터로 레일 실행
   burndeck --self-test <폴더> [--demo <이름>]
                                  실제 창을 잠깐 띄워 상태별 화면을 PNG로 남기고 종료
-  burndeck --render-png <파일> --view rail|hover|panel [옵션]
+  burndeck --render-png <파일> --view rail|hover|panel|settings|settings-display|rail-slim [옵션]
                                  화면 없이 PNG로 그리고 종료
 
 --demo 이름: mockup(기본) | single | ten | unknown | done | signin
 
 --render-png 옵션:
-  --view rail|hover|panel        그릴 화면 (필수)
+  --view rail|hover|panel|settings|settings-display|rail-slim        그릴 화면 (필수)
   --theme dark|light             테마 (기본 dark)
   --scale <배율>                 0.5~4.0 (기본 1.0, 125% 화면은 1.25)
   --demo <이름>                  그릴 데이터
@@ -246,7 +246,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
                             flag,
                             &text,
                             View::parse(&text),
-                            "rail, hover, panel",
+                            "rail, hover, panel, settings, settings-display, rail-slim",
                         )?);
                     }
                     "--theme" => {
@@ -299,7 +299,7 @@ pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String>
             if out.as_os_str().is_empty() {
                 return Err("--render-png 뒤에 파일 이름이 필요합니다.".to_string());
             }
-            let view = view.ok_or("--render-png에는 --view rail|hover|panel이 필요합니다.")?;
+            let view = view.ok_or("--render-png에는 --view rail|hover|panel|settings|settings-display|rail-slim이 필요합니다.")?;
             Ok(Command::Render(RenderArgs {
                 out,
                 view,

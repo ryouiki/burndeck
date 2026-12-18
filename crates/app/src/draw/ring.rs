@@ -78,7 +78,14 @@ fn usage_spans(gauge: &Gauge) -> (Vec<Span>, Vec<Span>) {
 
 /// Paint the ring of `account` into the cell: track, usage, amber gap or
 /// violet excess, lock ring, time tick, centre chip and badge.
-pub fn paint(canvas: &Canvas<'_>, ink: &Ink<'_>, account: &AccountView, cell: &CellLayout) {
+pub fn paint(
+    canvas: &Canvas<'_>,
+    ink: &Ink<'_>,
+    account: &AccountView,
+    cell: &CellLayout,
+    prefs: crate::layout::DisplayPrefs,
+    multi_provider: bool,
+) {
     let u = cell.ring.w / RING_BOX;
     let c = cell.ring.center();
     let gauge = model::ring_gauge(account, ink.s);
@@ -159,7 +166,7 @@ pub fn paint(canvas: &Canvas<'_>, ink: &Ink<'_>, account: &AccountView, cell: &C
         );
     }
 
-    // Centre chip with the initial.
+    // Centre chip with the provider and optional account tag.
     canvas.fill_circle(c, CHIP_R * u, ink.p.chip(account.provider));
     let chip = Rect::new(
         c.x - CHIP_R * u,
@@ -167,10 +174,9 @@ pub fn paint(canvas: &Canvas<'_>, ink: &Ink<'_>, account: &AccountView, cell: &C
         2.0 * CHIP_R * u,
         2.0 * CHIP_R * u,
     );
-    let style = ink.initial(&account.initial, ink.p.initial(account.provider));
-    canvas.text(&account.initial, chip, Align::Center, &style);
+    parts::account_mark(canvas, ink, chip, account, multi_provider);
 
-    parts::ring_badge(canvas, ink, cell.badge, model::badge(account));
+    parts::ring_badge(canvas, ink, cell.badge, model::ring_badge(account, prefs));
     if model::satellite(account).is_some() {
         let point = Point::new(c.x + 22.0 * u, c.y + 10.0 * u);
         canvas.fill_circle(point, 4.0 * u, ink.p.halo());
@@ -185,7 +191,7 @@ pub fn paint(canvas: &Canvas<'_>, ink: &Ink<'_>, account: &AccountView, cell: &C
             1.25,
         );
     }
-    if locked && model::has_estimate(account) {
+    if prefs.captions() && locked && model::has_estimate(account) {
         canvas.text(
             burndeck_core::fmt::ESTIMATED,
             Rect::new(c.x - 21.5 * u, c.y + 20.0 * u, 20.0 * u, 13.0 * u),
@@ -212,8 +218,13 @@ fn glyph_metrics(ink: &Ink<'_>, kind: CaptionGlyph) -> (f32, f32) {
 /// Paint the caption under a ring: an optional glyph and the compact
 /// caption, centred as a group. A caption that still does not fit is set
 /// smaller (down to 8.5 px) before it is cut.
-pub fn paint_caption(canvas: &Canvas<'_>, ink: &Ink<'_>, account: &AccountView, rect: Rect) {
-    let text = model::rail_caption(account);
+pub fn paint_caption(
+    canvas: &Canvas<'_>,
+    ink: &Ink<'_>,
+    account: &AccountView,
+    rect: Rect,
+    text: &str,
+) {
     let rect = if model::shows_lock(account) && model::has_estimate(account) {
         Rect::new(rect.x + ink.px(20.0), rect.y, rect.w - ink.px(20.0), rect.h)
     } else {

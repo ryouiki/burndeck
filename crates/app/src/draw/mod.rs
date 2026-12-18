@@ -5,11 +5,12 @@
 
 pub mod glyph;
 mod hover;
+pub mod logo;
 pub mod model;
 mod panel;
-mod parts;
-mod rail;
-mod ring;
+pub(crate) mod parts;
+pub(crate) mod rail;
+pub(crate) mod ring;
 mod tray;
 
 pub use tray::TrayMark;
@@ -26,6 +27,7 @@ use crate::theme::Palette;
 /// What to draw: the board and the little the board does not know.
 #[derive(Debug, Clone, Copy)]
 pub struct Scene<'a> {
+    pub display: layout::DisplayPrefs,
     pub board: &'a Board,
     /// The clock the board was built with (reset stamps, footer times).
     pub clock: LocalClock,
@@ -34,6 +36,18 @@ pub struct Scene<'a> {
     pub palette: Palette,
     pub refreshing: bool,
     pub retry_minutes: Option<i64>,
+}
+
+impl Scene<'_> {
+    /// Count the full board, including accounts outside the visible page.
+    fn multi_provider(&self, provider: burndeck_core::Provider) -> bool {
+        self.board
+            .accounts
+            .iter()
+            .filter(|a| a.provider == provider)
+            .nth(1)
+            .is_some()
+    }
 }
 
 /// Transient interaction state of the rail or the panel.
@@ -76,7 +90,13 @@ pub fn rail_surface(
     scale: f32,
     state: &ViewState,
 ) -> Result<(Surface, RailLayout)> {
-    let l = layout::rail(scene.board, scale);
+    let l = layout::rail_with(
+        scene.board,
+        scale,
+        layout::Limits::SURFACE,
+        0,
+        scene.display,
+    );
     paint_rail(gfx, scene, l, state)
 }
 
@@ -135,7 +155,14 @@ pub fn panel_surface(
     scale: f32,
     state: &ViewState,
 ) -> Result<(Surface, PanelLayout)> {
-    paint_panel(gfx, scene, layout::panel(scene.board, scale), state)
+    let limits = layout::Limits::SURFACE;
+    let rail = layout::rail_with(scene.board, scale, limits, 0, scene.display);
+    paint_panel(
+        gfx,
+        scene,
+        layout::panel_in(scene.board, rail, limits, 0),
+        state,
+    )
 }
 
 pub(crate) fn paint_panel(
@@ -187,4 +214,57 @@ pub fn tray_surface(gfx: &Gfx, mark: &TrayMark, size: u32) -> Result<Surface> {
     let mut surface = Surface::new(gfx, size, size)?;
     surface.draw(gfx, |canvas| tray::paint(canvas, mark, size as f32))?;
     Ok(surface)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::demo::{self, Variant};
+
+    #[test]
+    fn only_shared_providers_show_initials_in_rings_and_chips() {
+        let gfx = Gfx::new().unwrap();
+        let board = demo::board(Variant::Mockup);
+        let render = |board: &Board, index| {
+            let scene = Scene {
+                display: Default::default(),
+                board,
+                clock: demo::CLOCK,
+                next_poll: None,
+                palette: Palette::dark(),
+                refreshing: false,
+                retry_minutes: None,
+            };
+            let rail = rail_surface(&gfx, &scene, 1.0, &ViewState::default())
+                .unwrap()
+                .0;
+            let card = hover_surface(&gfx, &scene, index, 1.0, HoverHit::None)
+                .unwrap()
+                .unwrap()
+                .0;
+            (rail, card)
+        };
+        for (index, account) in board.accounts.iter().enumerate() {
+            let mut changed = board.clone();
+            changed.accounts[index].initial = "Z".into();
+            let (rail, card) = render(&board, index);
+            let (other_rail, other_card) = render(&changed, index);
+            let shared = matches!(
+                account.provider,
+                burndeck_core::Provider::Claude | burndeck_core::Provider::Gemini
+            );
+            assert_eq!(
+                rail.pixels() != other_rail.pixels(),
+                shared,
+                "{}",
+                account.id
+            );
+            assert_eq!(
+                card.pixels() != other_card.pixels(),
+                shared,
+                "{}",
+                account.id
+            );
+        }
+    }
 }

@@ -625,9 +625,9 @@ fn there_is_no_unofficial_source() {
 
 /// A batch file stands in for agy: it answers only when it is called the
 /// way the probe verified (`--log-file NUL` before the subcommand) and
-/// with the updater switched off.
+/// with the updater switched off and no inherited harness settings.
 #[test]
-fn agy_is_started_with_the_log_file_flag_before_the_subcommand() {
+fn agy_usage_isolates_the_harness_and_passes_log_file_before_the_subcommand() {
     let dir = std::env::temp_dir().join(format!("bd-agy-{}", std::process::id()));
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
@@ -643,14 +643,33 @@ fn agy_is_started_with_the_log_file_flag_before_the_subcommand() {
             "@echo off\r\n\
              if not \"%~1 %~2 %~3 %~4\"==\"--log-file NUL usage --json\" exit /b 2\r\n\
              if not \"%AGY_CLI_DISABLE_AUTO_UPDATE%\"==\"true\" exit /b 3\r\n\
+             if defined ANTIGRAVITY_BD_TEST exit /b 4\r\n\
+             if defined AGY_BD_TEST exit /b 5\r\n\
+             if defined GEMINI_HOME exit /b 6\r\n\
              echo {line}\r\n"
         ),
     )
     .unwrap();
 
     let ctx = Ctx::new(now(), dir.join("data"), dir.join("home"), |_| None);
+    let inherited = [
+        "ANTIGRAVITY_BD_TEST",
+        "AGY_BD_TEST",
+        "GEMINI_HOME",
+        "AGY_CLI_DISABLE_AUTO_UPDATE",
+    ]
+    .map(|key| (key, std::env::var_os(key)));
+    for (key, _) in &inherited {
+        std::env::set_var(key, "false");
+    }
     let started = Instant::now();
     let result = official_with(&script, &ctx, &proc::run, &|| true);
+    for (key, value) in inherited {
+        match value {
+            Some(value) => std::env::set_var(key, value),
+            None => std::env::remove_var(key),
+        }
+    }
     let _ = fs::remove_dir_all(&dir);
     let reading = result.unwrap();
     assert!(started.elapsed() < Duration::from_secs(20));

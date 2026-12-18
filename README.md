@@ -2,11 +2,28 @@
 
 Windows 10/11 화면 가장자리에 AI 구독 계정별 사용량을 보여 주는 레일입니다. 리셋 전에 남을 한도와 남은 시간을 기준으로 다음에 쓸 계정을 추천합니다. 5시간 한도를 거의 다 썼거나 장기 한도를 소진한 계정은 건너뜁니다. 리셋 시각이 없는 미사용 계정은 리셋 시각을 아는 추천 후보 뒤에 둡니다.
 
-링에 마우스를 올리면 상세 카드가, 레일을 클릭하면 전체 순위가 열립니다. 우클릭하거나 트레이 메뉴에서 새로고침, 설정, 유령 모드, 시작 시 실행, 종료를 선택하세요.
+링에 마우스를 올리면 상세 카드(우상단 새로고침·설정 아이콘)가, 레일을 클릭하면 전체 순위가 열립니다. 우클릭하거나 트레이 메뉴·패널 하단에서 **설정**, 표시 형태 전환(표준/슬림/캡슐만), 새로고침, 유령 모드, 시작 시 실행, 종료를 선택하세요.
+
+## 미리 보기
+
+| 기본 레일 (표준 56px) | 슬림 레일 (40px) |
+|---|---|
+| ![기본 레일](docs/screenshots/rail.png) | ![슬림 레일](docs/screenshots/rail-slim.png) |
+
+| 마우스오버 상세 카드 | 레일 클릭 · 확장 패널 |
+|---|---|
+| ![호버 카드](docs/screenshots/hover.png) | ![확장 패널](docs/screenshots/panel.png) |
+
+| 옵션 창 · 계정 관리 및 브라우저 로그인 | 옵션 창 · 표시 방법 및 실시간 미리보기 |
+|---|---|
+| ![옵션 창 - 계정 관리](docs/screenshots/settings-accounts.png) | ![옵션 창 - 표시 방법](docs/screenshots/settings-display.png) |
+
+- 공급자 아이콘은 Claude·OpenAI(Codex)·Google Antigravity(Gemini)·Grok 공식 벡터 로고를 사용하며, 같은 공급자에 계정이 둘 이상일 때만 우하단 구분 배지(`A`·`B`·`C`, `개`·`엔`)를 함께 표시합니다.
+- **설정 창**에서 텍스트 에디터를 열지 않고도 표시 방법 변경, 계정 추가·순서 조정·삭제, 이 PC 로그인 자동 스캔, 웹브라우저 OAuth 로그인(`브라우저로 로그인`), Claude 상태줄 연결을 바로 처리할 수 있습니다. 저장 시 기존 `config.toml`의 주석과 확장 필드를 보존하며 최초 수정 전 `config.toml.bak`을 자동으로 남깁니다.
 
 ## 1. 실행 파일 준비
 
-비공개 저장소에 접근할 수 있는 GitHub CLI로 받습니다. **버전 태그가 게시되고 릴리스 빌드가 끝나야 다운로드할 수 있습니다.** 첫 태그는 `v0.1.0` 예정입니다. 아직 릴리스가 없으면 아래 소스 빌드를 사용하세요.
+비공개 저장소에 접근할 수 있는 GitHub CLI로 최신 릴리스를 받습니다. 릴리스 빌드가 아직 없으면 아래 소스 빌드를 사용하세요.
 
 ```powershell
 gh release download --repo ryouiki/burndeck --pattern burndeck.exe
@@ -28,7 +45,9 @@ Set-Location .\target-app\release
 
 ## 2. 이 PC에서 쓸 계정에 로그인
 
-Codex, Grok, Gemini(Antigravity)는 사용할 CLI에서 미리 로그인하세요. Claude를 한 계정만 쓴다면 아래 A만 준비하면 됩니다. 이미 로그인한 계정은 로그인 명령을 생략하고 상태를 확인하세요.
+**가장 간단한 방법**: `burndeck.exe`를 먼저 실행한 뒤 트레이 또는 패널 하단의 **설정** → **계정 관리**에서 **`+ 추가`** 후 **`브라우저로 로그인`**을 누르세요. 공식 CLI(`claude auth login --claudeai`, `codex login`, `agy login`, `grok login --oauth`)를 프로필 폴더별로 격리 실행해 웹브라우저에서 바로 로그인할 수 있으며, Claude 계정은 같은 화면에서 **`상태줄 연결`**까지 적용할 수 있습니다. 이미 로그인된 계정이 있다면 **`로그인 스캔`**으로 한 번에 불러옵니다.
+
+터미널에서 미리 로그인해 두려면 아래 절차를 사용하세요. Codex, Grok, Gemini(Antigravity)는 사용할 CLI에서 미리 로그인하세요. Claude를 한 계정만 쓴다면 아래 A만 준비하면 됩니다. 이미 로그인한 계정은 로그인 명령을 생략하고 상태를 확인하세요.
 
 **A · 기본 폴더**에서 환경 변수를 지웁니다. `.claude`를 명시적으로 지정하면 CLI가 다른 상태 파일을 읽습니다.
 
@@ -108,7 +127,7 @@ active_refresh = false
 
 레일과 `fetch`는 **설정 파일이 없을 때만** 로그인 흔적을 감지해 주석이 달린 `config.toml`을 만듭니다. 생성되는 Claude ID는 폴더 이름을 따릅니다. `.claude`는 `claude`, `.claude-b`는 `claude-b`, `.claude-work`는 `claude-work`입니다.
 
-이후 로그인한 계정은 새로고침이나 재시작으로 추가되지 않습니다. **설정 파일 열기**에서 빈 목록인 `accounts = []` 줄이 있으면 지우고 계정별로 `[[accounts]]`를 추가하세요. 직접 설정 파일을 만든 경우에는 다른 공급자도 같은 방법으로 추가합니다. 예를 들어 다음 블록을 파일 끝에 붙여 넣을 수 있습니다.
+이후 로그인한 계정은 설정 창 **계정 관리**의 **`로그인 스캔`** 또는 **`+ 추가`**로 바로 추가할 수 있습니다. `config.toml`을 직접 편집한다면 **설정 파일 열기**에서 빈 목록인 `accounts = []` 줄이 있으면 지우고 계정별로 `[[accounts]]`를 추가하세요. 직접 설정 파일을 만든 경우에는 다른 공급자도 같은 방법으로 추가합니다. 예를 들어 다음 블록을 파일 끝에 붙여 넣을 수 있습니다.
 
 ```toml
 [[accounts]]
@@ -175,7 +194,7 @@ Invoke-ClaudeProfile .claude-c
 .\burndeck.exe claude-setup --config-dir <폴더> --account <id> [--apply]
 .\burndeck.exe --demo
 .\burndeck.exe --self-test <폴더>
-.\burndeck.exe --render-png <파일> --view rail|hover|panel
+.\burndeck.exe --render-png <파일> --view rail|hover|panel|settings|settings-display|rail-slim
 .\burndeck.exe --help
 .\burndeck.exe --version
 ```

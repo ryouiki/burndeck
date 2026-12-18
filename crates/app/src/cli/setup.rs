@@ -126,10 +126,38 @@ fn wrapper(exe: &Path, account: &str, profile: u64, previous: &str) -> String {
     command
 }
 
-pub(super) fn hook_matches(a: &AccountConfig, ctx: &Ctx) -> bool {
+fn hook_matches(a: &AccountConfig, ctx: &Ctx) -> bool {
     claude::configured_statusline_command(a, ctx).is_some_and(|cmd| {
         generated(&cmd).is_some_and(|(id, key, _)| id == a.id && key == Some(ctx.fingerprint(a)))
     })
+}
+
+pub(crate) fn statusline_connected(account: &AccountConfig, ctx: &Ctx) -> bool {
+    account.provider == Provider::Claude && hook_matches(account, ctx)
+}
+
+/// Settings needs only the outcome. Never return the preview (which can
+/// include the encoded previous command) to the UI.
+pub(crate) fn apply_statusline_for_account(
+    account: &AccountConfig,
+    ctx: &Ctx,
+) -> Result<String, String> {
+    if account.provider != Provider::Claude {
+        return Err("Claude 계정에만 상태줄을 연결할 수 있습니다.".into());
+    }
+    let exe = std::env::current_exe().map_err(|_| "실행 파일 경로를 확인할 수 없습니다.")?;
+    // Cargo gives the test harness a hash suffix. Use the installed name
+    // that generated() deliberately requires for wrapper recognition.
+    #[cfg(test)]
+    let exe = exe.with_file_name("burndeck.exe");
+    let report = install(
+        &claude::login_dir(account, ctx),
+        Path::new(&ctx.display_path(&exe)),
+        &account.id,
+        ctx.fingerprint(account),
+        true,
+    )?;
+    Ok(report.summary)
 }
 
 fn backup(dir: &Path, bytes: &[u8]) -> io::Result<String> {
@@ -152,13 +180,18 @@ fn backup(dir: &Path, bytes: &[u8]) -> io::Result<String> {
     Err(io::ErrorKind::AlreadyExists.into())
 }
 
+struct InstallReport {
+    preview: String,
+    summary: String,
+}
+
 fn install(
     dir: &Path,
     exe: &Path,
     account: &str,
     profile: u64,
     apply: bool,
-) -> Result<String, String> {
+) -> Result<InstallReport, String> {
     let path = dir.join("settings.json");
     let original = match util::read_capped(&path, util::MAX_SMALL_FILE) {
         Ok(bytes) => Some(bytes),
@@ -210,7 +243,7 @@ fn install(
             .map_err(|_| "settings.json 저장에 실패했습니다.")?;
         summary
     };
-    Ok(format!("{preview}\n{summary}\n기존 명령은 원문 그대로 연결합니다. 입력과 저장을 포함해 1.5초 안에 끝나지 않으면 기본 상태줄을 표시합니다."))
+    Ok(InstallReport { preview, summary })
 }
 
 fn login_lines(dir: &str, account: &str) -> String {
@@ -273,7 +306,7 @@ pub fn claude_setup(raw: &str, account: &str, apply: bool) -> Result<String, Str
     let dir = ctx.expand_path(raw);
     let exe = std::env::current_exe().map_err(|_| "실행 파일 경로를 확인할 수 없습니다.")?;
     let profile = profile_for(&paths, &ctx, &dir, account)?;
-    let report = install(
+    let InstallReport { preview, summary } = install(
         &dir,
         Path::new(&ctx.display_path(&exe)),
         account,
@@ -292,12 +325,42 @@ pub fn claude_setup(raw: &str, account: &str, apply: bool) -> Result<String, Str
     } else {
         login_lines(&display, account)
     };
-    Ok(format!("{report}\n\n{example}"))
+    Ok(format!("{preview}\n{summary}\n기존 명령은 원문 그대로 연결합니다. 입력과 저장을 포함해 1.5초 안에 끝나지 않으면 기본 상태줄을 표시합니다.\n\n{example}"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_connects_only_the_selected_claude_profile_and_returns_only_a_summary() {
+        let home = crate::test_dir("settings-hook");
+        let ctx = Ctx::new(0, home.join("data"), &home, |_| None);
+        let mut account = AccountConfig::new("claude-b", Provider::Claude, "", "B");
+        account.config_dir = Some("~/.claude-b".into());
+        let dir = claude::login_dir(&account, &ctx);
+        fs::create_dir(&dir).unwrap();
+        let original = br#"{"statusLine":{"command":"echo old"}}"#;
+        fs::write(dir.join("settings.json"), original).unwrap();
+        assert!(!statusline_connected(&account, &ctx));
+        assert_eq!(
+            apply_statusline_for_account(&account, &ctx).unwrap(),
+            "settings.json.bak 백업 후 적용했습니다."
+        );
+        assert_eq!(fs::read(dir.join("settings.json.bak")).unwrap(), original);
+        assert!(statusline_connected(&account, &ctx));
+        assert_eq!(
+            apply_statusline_for_account(&account, &ctx).unwrap(),
+            "이미 적용되어 있습니다."
+        );
+        assert!(!dir.join("settings.json.bak.1").exists());
+        assert!(!home.join(".claude").exists());
+        account.id = "claude-c".into();
+        assert!(!statusline_connected(&account, &ctx));
+        account.provider = Provider::Codex;
+        assert!(apply_statusline_for_account(&account, &ctx).is_err());
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn setup_is_opt_in_preserves_other_fields_and_does_not_wrap_twice() {
@@ -307,7 +370,7 @@ mod tests {
         let old =
             br#"{"extra":42,"statusLine":{"type":"command","command":"echo old","padding":2}}"#;
         fs::write(&path, old).unwrap();
-        let preview = install(&dir, exe, "claude-b", 42, false).unwrap();
+        let preview = install(&dir, exe, "claude-b", 42, false).unwrap().preview;
         assert!(preview.contains("--chain") && !preview.contains("extra"));
         assert_eq!(fs::read(&path).unwrap(), old);
         let backup = dir.join("settings.json.bak");

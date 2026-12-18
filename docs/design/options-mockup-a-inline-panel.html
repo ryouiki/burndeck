@@ -1,0 +1,962 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>시안 A · 레일 인라인 확장 설정</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: 'Segoe UI Variable Text', 'Pretendard', 'Malgun Gothic', var(--font-sans, system-ui), sans-serif;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
+  }
+
+  /* Simulated burndeck surface tokens (defaults follow host theme, overridable by in-mockup theme toggle) */
+  .bd-surface {
+    --bd-bg: color-mix(in srgb, var(--card, #1c1c1e) 96%, transparent);
+    --bd-bg-elev: var(--secondary, rgba(255,255,255,0.05));
+    --bd-fg: var(--foreground, #f2f2f3);
+    --bd-muted: var(--muted-foreground, #a5a5b0);
+    --bd-border: var(--border, rgba(255,255,255,0.10));
+    --bd-border-strong: color-mix(in srgb, var(--foreground, #fff) 18%, transparent);
+    --bd-track: color-mix(in srgb, var(--foreground, #fff) 14%, transparent);
+    --bd-hover: color-mix(in srgb, var(--foreground, #fff) 7%, transparent);
+    --bd-halo: var(--card, #1c1c1e);
+    --bd-amber: var(--warning, #ffb224);
+    --bd-on-amber: #3a2400;
+    --bd-violet: #a78bfa;
+    --bd-green: var(--success, #46d39a);
+    --bd-on-green: #06301f;
+    --bd-red: var(--destructive, #ff5d5d);
+    --cl-bg: rgba(217, 139, 102, 0.22); --cl-fg: #e69d78;
+    --cx-bg: rgba(77, 182, 172, 0.22); --cx-fg: #5dd4c7;
+    --gm-bg: rgba(90, 169, 255, 0.22); --gm-fg: #76baff;
+    --gk-bg: rgba(160, 164, 174, 0.22); --gk-fg: var(--bd-fg);
+  }
+  .bd-surface[data-theme="dark"] {
+    --bd-bg: rgba(28, 28, 30, 0.97);
+    --bd-bg-elev: rgba(255, 255, 255, 0.05);
+    --bd-fg: #f2f2f3;
+    --bd-muted: #bcbcc5;
+    --bd-border: rgba(255, 255, 255, 0.09);
+    --bd-border-strong: rgba(255, 255, 255, 0.17);
+    --bd-track: rgba(255, 255, 255, 0.14);
+    --bd-hover: rgba(255, 255, 255, 0.07);
+    --bd-halo: #1c1c1e;
+    --bd-amber: #ffb224;
+    --bd-on-amber: #3a2400;
+    --bd-violet: #c7b6ff;
+    --bd-green: #46d39a;
+    --bd-on-green: #06301f;
+    --bd-red: #ff5d5d;
+    --cl-bg: rgba(217, 139, 102, 0.22); --cl-fg: #ffe0cb;
+    --cx-bg: rgba(77, 182, 172, 0.22); --cx-fg: #bbfff1;
+    --gm-bg: rgba(90, 169, 255, 0.22); --gm-fg: #d8efff;
+    --gk-bg: rgba(196, 199, 206, 0.22); --gk-fg: #f2f2f3;
+  }
+  .bd-surface[data-theme="light"] {
+    --bd-bg: rgba(250, 250, 251, 0.97);
+    --bd-bg-elev: rgba(0, 0, 0, 0.035);
+    --bd-fg: #1b1b1f;
+    --bd-muted: #50505a;
+    --bd-border: rgba(0, 0, 0, 0.09);
+    --bd-border-strong: rgba(0, 0, 0, 0.18);
+    --bd-track: rgba(0, 0, 0, 0.12);
+    --bd-hover: rgba(0, 0, 0, 0.05);
+    --bd-halo: #fafafb;
+    --bd-amber: #874a00;
+    --bd-on-amber: #ffffff;
+    --bd-violet: #5935c0;
+    --bd-green: #006647;
+    --bd-on-green: #ffffff;
+    --bd-red: #d92d20;
+    --cl-bg: rgba(181, 98, 58, 0.18); --cl-fg: #602000;
+    --cx-bg: rgba(15, 143, 120, 0.18); --cx-fg: #00382d;
+    --gm-bg: rgba(47, 111, 228, 0.18); --gm-fg: #092f68;
+    --gk-bg: rgba(74, 77, 85, 0.15); --gk-fg: #1b1b1f;
+  }
+
+  .stage {
+    width: 100%;
+    max-width: 680px;
+    margin: 0 auto;
+  }
+
+  .panel {
+    background: var(--bd-bg);
+    color: var(--bd-fg);
+    border: 1px solid var(--bd-border-strong);
+    border-radius: 16px;
+    box-shadow: 0 10px 28px rgba(0, 0, 0, 0.22);
+    overflow: hidden;
+    transition: opacity 0.2s ease;
+  }
+
+  /* Live top rail strip */
+  .rail-strip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--bd-border);
+    overflow-x: auto;
+  }
+  .rail-strip.slim { padding: 6px 10px; gap: 4px; }
+
+  .capsule {
+    position: relative;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 5px 10px;
+    border: 1px solid var(--bd-border-strong);
+    border-radius: 12px;
+    flex: none;
+    min-width: 158px;
+  }
+  .rail-strip.slim .capsule { min-width: auto; padding: 4px 8px; gap: 6px; border-radius: 10px; }
+  .capsule-legend {
+    position: absolute;
+    top: -7px;
+    left: 10px;
+    padding: 0 4px;
+    font-size: 9.5px;
+    font-weight: 700;
+    color: var(--bd-amber);
+    background: var(--bd-halo);
+    line-height: 1.2;
+  }
+  .capsule-title { font-size: 12.5px; font-weight: 700; line-height: 1.2; }
+  .capsule-sub { font-size: 10.5px; font-weight: 600; color: var(--bd-muted); line-height: 1.2; }
+  .rail-strip.slim .capsule-sub { display: none; }
+
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 6px;
+    font-size: 10.5px;
+    font-weight: 700;
+    flex: none;
+  }
+  .chip.sm { width: 20px; height: 20px; font-size: 9.5px; }
+  .chip-claude { background: var(--cl-bg); color: var(--cl-fg); }
+  .chip-codex { background: var(--cx-bg); color: var(--cx-fg); }
+  .chip-gemini { background: var(--gm-bg); color: var(--gm-fg); }
+  .chip-grok { background: var(--gk-bg); color: var(--gk-fg); }
+
+  .rings-wrap {
+    display: flex;
+    align-items: center;
+    gap: 2px;
+    margin-left: 2px;
+  }
+  .rail-strip.capsule-only .rings-wrap { display: none; }
+
+  .ring-cell {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 50px;
+    flex: none;
+    position: relative;
+  }
+  .rail-strip.slim .ring-cell { width: 34px; }
+  .ring-cap {
+    font-size: 9.5px;
+    font-weight: 600;
+    color: var(--bd-muted);
+    margin-top: -1px;
+    white-space: nowrap;
+  }
+  .ring-cap.lock { color: var(--bd-violet); }
+  .rail-strip.slim .ring-cap,
+  .rail-strip.no-cap .ring-cap { display: none; }
+  .ring-sep {
+    width: 1px;
+    height: 30px;
+    background: var(--bd-border-strong);
+    margin: 0 3px;
+    flex: none;
+  }
+  .rail-strip.slim .ring-sep { height: 22px; margin: 0 2px; }
+
+  .live-badge {
+    margin-left: auto;
+    font-size: 10px;
+    font-weight: 600;
+    color: var(--bd-amber);
+    background: color-mix(in srgb, var(--bd-amber) 14%, transparent);
+    padding: 2px 7px;
+    border-radius: 99px;
+    white-space: nowrap;
+    flex: none;
+  }
+
+  /* Inline settings nav bar */
+  .subbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--bd-border);
+    background: var(--bd-bg-elev);
+  }
+  .back-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    background: transparent;
+    border: 1px solid var(--bd-border-strong);
+    color: var(--bd-fg);
+    border-radius: 8px;
+    padding: 4px 10px;
+    font-size: 11.5px;
+    font-weight: 600;
+    cursor: pointer;
+    font-family: inherit;
+  }
+  .back-btn:hover { background: var(--bd-hover); }
+
+  .seg-tabs {
+    display: inline-flex;
+    background: var(--bd-track);
+    padding: 3px;
+    border-radius: 9px;
+    gap: 2px;
+  }
+  .seg-tab {
+    border: none;
+    background: transparent;
+    color: var(--bd-muted);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 12px;
+    border-radius: 7px;
+    cursor: pointer;
+    transition: background 0.15s, color 0.15s;
+  }
+  .seg-tab.active {
+    background: var(--bd-halo);
+    color: var(--bd-fg);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.2);
+  }
+
+  /* Tab bodies */
+  .body { padding: 14px 16px; }
+  .tab-pane { display: none; }
+  .tab-pane.active { display: block; }
+
+  .sec-title {
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    color: var(--bd-muted);
+    margin: 0 0 8px;
+  }
+  .sec-gap { margin-top: 14px; }
+
+  .opt-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 520px) { .opt-grid { grid-template-columns: 1fr; } }
+
+  .opt-card {
+    background: var(--bd-bg-elev);
+    border: 1px solid var(--bd-border);
+    border-radius: 10px;
+    padding: 10px 12px;
+  }
+  .opt-card.full { grid-column: 1 / -1; }
+  .opt-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 7px;
+  }
+  .opt-label { font-size: 12px; font-weight: 600; }
+  .opt-desc { font-size: 10.5px; color: var(--bd-muted); }
+
+  .pills { display: flex; flex-wrap: wrap; gap: 5px; }
+  .pill-btn {
+    border: 1px solid var(--bd-border-strong);
+    background: transparent;
+    color: var(--bd-muted);
+    font-family: inherit;
+    font-size: 11px;
+    font-weight: 600;
+    padding: 4px 9px;
+    border-radius: 7px;
+    cursor: pointer;
+  }
+  .pill-btn:hover { background: var(--bd-hover); color: var(--bd-fg); }
+  .pill-btn.active {
+    background: color-mix(in srgb, var(--bd-amber) 18%, transparent);
+    border-color: var(--bd-amber);
+    color: var(--bd-amber);
+  }
+
+  .toggle-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 0;
+    border-top: 1px solid var(--bd-border);
+  }
+  .toggle-row:first-of-type { border-top: none; padding-top: 0; }
+  .toggle-row:last-of-type { padding-bottom: 0; }
+
+  .switch {
+    position: relative;
+    width: 34px;
+    height: 19px;
+    border-radius: 99px;
+    background: var(--bd-track);
+    border: 1px solid var(--bd-border-strong);
+    cursor: pointer;
+    flex: none;
+    padding: 0;
+  }
+  .switch::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 13px;
+    height: 13px;
+    border-radius: 50%;
+    background: var(--bd-fg);
+    transition: transform 0.15s;
+  }
+  .switch.on {
+    background: var(--bd-amber);
+    border-color: var(--bd-amber);
+  }
+  .switch.on::after {
+    transform: translateX(15px);
+    background: var(--bd-on-amber);
+  }
+
+  .range-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  .range-row input[type="range"] {
+    flex: 1;
+    accent-color: var(--bd-amber);
+  }
+
+  /* Accounts tab (inline accordion) */
+  .acc-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+    flex-wrap: wrap;
+  }
+  .btn {
+    border: 1px solid var(--bd-border-strong);
+    background: transparent;
+    color: var(--bd-fg);
+    font-family: inherit;
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 5px 10px;
+    border-radius: 8px;
+    cursor: pointer;
+  }
+  .btn:hover { background: var(--bd-hover); }
+  .btn-primary {
+    background: var(--bd-amber);
+    border-color: var(--bd-amber);
+    color: var(--bd-on-amber);
+  }
+  .btn-primary:hover { filter: brightness(1.06); }
+  .btn-danger {
+    border-color: color-mix(in srgb, var(--bd-red) 50%, transparent);
+    color: var(--bd-red);
+  }
+  .btn-danger:hover { background: color-mix(in srgb, var(--bd-red) 12%, transparent); }
+
+  .acc-list { display: flex; flex-direction: column; gap: 6px; }
+  .acc-item {
+    border: 1px solid var(--bd-border);
+    border-radius: 10px;
+    background: var(--bd-bg-elev);
+    overflow: hidden;
+  }
+  .acc-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    cursor: pointer;
+  }
+  .acc-row:hover { background: var(--bd-hover); }
+  .acc-meta { flex: 1; min-width: 0; }
+  .acc-name { font-size: 12px; font-weight: 600; display: flex; align-items: center; gap: 6px; }
+  .acc-sub { font-size: 10.5px; color: var(--bd-muted); }
+  .tag {
+    font-size: 9.5px;
+    font-weight: 600;
+    padding: 1px 6px;
+    border-radius: 99px;
+    background: var(--bd-track);
+    color: var(--bd-muted);
+  }
+  .tag.ok { background: color-mix(in srgb, var(--bd-green) 18%, transparent); color: var(--bd-green); }
+  .tag.warn { background: color-mix(in srgb, var(--bd-amber) 18%, transparent); color: var(--bd-amber); }
+
+  .mini-icon-btn {
+    border: none;
+    background: transparent;
+    color: var(--bd-muted);
+    font-size: 11px;
+    padding: 3px 5px;
+    border-radius: 5px;
+    cursor: pointer;
+  }
+  .mini-icon-btn:hover { background: var(--bd-hover); color: var(--bd-fg); }
+
+  .acc-drawer {
+    display: none;
+    padding: 10px 12px 12px;
+    border-top: 1px solid var(--bd-border);
+    background: color-mix(in srgb, var(--bd-bg) 70%, transparent);
+  }
+  .acc-item.open .acc-drawer { display: block; }
+
+  .form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field.full { grid-column: 1 / -1; }
+  .field label { font-size: 10.5px; font-weight: 600; color: var(--bd-muted); }
+  .field input, .field select {
+    background: var(--bd-bg);
+    color: var(--bd-fg);
+    border: 1px solid var(--bd-border-strong);
+    border-radius: 7px;
+    padding: 5px 8px;
+    font-family: inherit;
+    font-size: 11.5px;
+  }
+  .drawer-foot {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px solid var(--bd-border);
+  }
+
+  /* Footer */
+  .footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 10px 16px;
+    border-top: 1px solid var(--bd-border);
+    font-size: 11px;
+    color: var(--bd-muted);
+  }
+  .footer-actions { display: flex; align-items: center; gap: 6px; }
+  .toast {
+    font-size: 11px;
+    color: var(--bd-green);
+    font-weight: 600;
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="panel bd-surface" id="panelA" data-theme="dark">
+    <!-- Live Rail Header -->
+    <div class="rail-strip" id="liveRail">
+      <div class="capsule">
+        <span class="capsule-legend">지금</span>
+        <span class="chip chip-claude">B</span>
+        <div>
+          <div class="capsule-title">Claude B</div>
+          <div class="capsule-sub" id="capSub">62% 남음 · 1일 3시간</div>
+        </div>
+      </div>
+
+      <div class="rings-wrap" id="ringsWrap"></div>
+      <span class="live-badge">실시간 반영</span>
+    </div>
+
+    <!-- Mode Switch Bar -->
+    <div class="subbar">
+      <button class="back-btn" id="backBtn" type="button">← 현황으로</button>
+      <div class="seg-tabs" role="tablist">
+        <button class="seg-tab active" data-tab="display" type="button">표시 방법</button>
+        <button class="seg-tab" data-tab="accounts" type="button" id="accTabBtn">계정 (5)</button>
+        <button class="seg-tab" data-tab="general" type="button">일반 · 파일</button>
+      </div>
+    </div>
+
+    <!-- Body -->
+    <div class="body">
+      <!-- TAB 1: DISPLAY -->
+      <div class="tab-pane active" id="pane-display">
+        <div class="sec-title">레일 모양 및 배치</div>
+        <div class="opt-grid">
+          <div class="opt-card">
+            <div class="opt-head">
+              <span class="opt-label">레일 형태</span>
+              <span class="opt-desc" id="densityNote">56px 표준</span>
+            </div>
+            <div class="pills" data-group="density">
+              <button class="pill-btn active" data-val="standard" type="button">표준</button>
+              <button class="pill-btn" data-val="slim" type="button">슬림</button>
+              <button class="pill-btn" data-val="capsule" type="button">캡슐만</button>
+            </div>
+          </div>
+
+          <div class="opt-card">
+            <div class="opt-head">
+              <span class="opt-label">도킹 가장자리</span>
+              <span class="opt-desc">좌·우 자동 세로</span>
+            </div>
+            <div class="pills" data-group="dock">
+              <button class="pill-btn active" data-val="top" type="button">상단</button>
+              <button class="pill-btn" data-val="bottom" type="button">하단</button>
+              <button class="pill-btn" data-val="left" type="button">좌측</button>
+              <button class="pill-btn" data-val="right" type="button">우측</button>
+              <button class="pill-btn" data-val="free" type="button">자유</button>
+            </div>
+          </div>
+
+          <div class="opt-card">
+            <div class="opt-head">
+              <span class="opt-label">링 아래 캡션</span>
+              <span class="opt-desc">표준 모드</span>
+            </div>
+            <div class="pills" data-group="caption">
+              <button class="pill-btn active" data-val="reset" type="button">남은 시간</button>
+              <button class="pill-btn" data-val="pct" type="button">퍼센트</button>
+              <button class="pill-btn" data-val="none" type="button">숨김</button>
+            </div>
+          </div>
+
+          <div class="opt-card">
+            <div class="opt-head">
+              <span class="opt-label">수치 표기 기준</span>
+              <span class="opt-desc">캡슐 · 패널 공통</span>
+            </div>
+            <div class="pills" data-group="metric">
+              <button class="pill-btn active" data-val="remaining" type="button">잔여율 (62% 남음)</button>
+              <button class="pill-btn" data-val="used" type="button">사용률 (38% 사용)</button>
+            </div>
+          </div>
+
+          <div class="opt-card">
+            <div class="opt-head">
+              <span class="opt-label">테마</span>
+              <span class="opt-desc">즉시 전환</span>
+            </div>
+            <div class="pills" data-group="theme">
+              <button class="pill-btn" data-val="system" type="button">시스템</button>
+              <button class="pill-btn active" data-val="dark" type="button">다크</button>
+              <button class="pill-btn" data-val="light" type="button">라이트</button>
+            </div>
+          </div>
+
+          <div class="opt-card">
+            <div class="opt-head">
+              <span class="opt-label">대기 시 투명도</span>
+              <span class="opt-desc" id="opacityVal">88%</span>
+            </div>
+            <div class="range-row">
+              <input type="range" min="60" max="100" value="88" id="opacityRange">
+            </div>
+          </div>
+
+          <div class="opt-card full">
+            <div class="toggle-row">
+              <div>
+                <div class="opt-label">순위 배지 표시 (1·2·3)</div>
+                <div class="opt-desc">고정된 자리 위에 지금 태울 순서 번호를 띄웁니다</div>
+              </div>
+              <button class="switch on" id="swRank" type="button" aria-label="순위 배지"></button>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <div class="opt-label">유령 모드 (마우스 클릭 통과)</div>
+                <div class="opt-desc">해제 단축키 Ctrl+Alt+B · 작업 창을 가리지 않습니다</div>
+              </div>
+              <button class="switch" id="swGhost" type="button" aria-label="유령 모드"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TAB 2: ACCOUNTS -->
+      <div class="tab-pane" id="pane-accounts">
+        <div class="acc-toolbar">
+          <div class="opt-desc">적힌 순서대로 레일에 고정됩니다 · 행을 눌러 편집</div>
+          <div style="display:flex;gap:6px">
+            <button class="btn" id="btnScanA" type="button">로그인 자동 감지</button>
+            <button class="btn btn-primary" id="btnAddA" type="button">+ 계정 추가</button>
+          </div>
+        </div>
+        <div class="acc-list" id="accListA"></div>
+      </div>
+
+      <!-- TAB 3: GENERAL -->
+      <div class="tab-pane" id="pane-general">
+        <div class="opt-grid">
+          <div class="opt-card full">
+            <div class="toggle-row">
+              <div>
+                <div class="opt-label">Windows 시작 시 자동 실행</div>
+                <div class="opt-desc">HKCU Run 키에 현재 실행 파일을 등록합니다</div>
+              </div>
+              <button class="switch on" id="swAutostart" type="button"></button>
+            </div>
+            <div class="toggle-row">
+              <div>
+                <div class="opt-label">전체 화면 앱 실행 시 자동 숨김</div>
+                <div class="opt-desc">게임·동영상 전체 화면에서 레일을 일시 숨깁니다</div>
+              </div>
+              <button class="switch on" id="swFullscreen" type="button"></button>
+            </div>
+          </div>
+          <div class="opt-card">
+            <div class="opt-head">
+              <span class="opt-label">기본 조회 간격</span>
+              <span class="opt-desc">Gemini 하한 30분</span>
+            </div>
+            <div class="pills" data-group="poll">
+              <button class="pill-btn" data-val="5" type="button">5분</button>
+              <button class="pill-btn active" data-val="10" type="button">10분</button>
+              <button class="pill-btn" data-val="15" type="button">15분</button>
+              <button class="pill-btn" data-val="30" type="button">30분</button>
+            </div>
+          </div>
+          <div class="opt-card">
+            <div class="opt-head">
+              <span class="opt-label">설정 파일 및 진단</span>
+            </div>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              <button class="btn" type="button" onclick="flash('config.toml을 기본 편집기로 엽니다')">config.toml 열기</button>
+              <button class="btn" type="button" onclick="flash('doctor 진단 완료 · 오류 없음')">진단 실행</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Footer -->
+    <div class="footer">
+      <span id="statusMsg">변경 사항은 config.toml(주석 보존)에 즉시 저장됩니다</span>
+      <div class="footer-actions">
+        <button class="btn" type="button" onclick="flash('config.toml 직접 열기')">파일 열기</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const state = {
+  density: 'standard',
+  caption: 'reset',
+  metric: 'remaining',
+  showRank: true,
+  theme: 'dark',
+  accounts: [
+    { id: 'claude-a', provider: 'claude', label: 'Claude A', initial: 'A', used: 100, elapsed: 76, reset: '2일 6h', badge: 'done', enabled: true, dir: '~/.claude', source: 'official', status: '연결됨 · Max 20x' },
+    { id: 'claude-b', provider: 'claude', label: 'Claude B', initial: 'B', used: 38, elapsed: 84, reset: '1일 3h', badge: '1', enabled: true, dir: '~/.claude-b', source: 'official', status: '연결됨 · Max 5x' },
+    { id: 'codex', provider: 'codex', label: 'Codex', initial: 'Cx', used: 57, elapsed: 32, reset: '45분', locked: true, enabled: true, dir: '~/.codex', source: 'official', status: 'ChatGPT 로그인' },
+    { id: 'gemini', provider: 'gemini', label: 'Gemini 개인', initial: '개', used: 47, elapsed: 53, reset: '3일 6h', badge: '2', enabled: true, dir: '', source: 'official', status: 'agy CLI 확인' },
+    { id: 'grok', provider: 'grok', label: 'Grok', initial: 'Gk', used: 9, elapsed: 46, reset: '3일 18h', badge: '3', enabled: true, dir: '~/.grok', source: 'official', status: 'OIDC 로그인' }
+  ],
+  openId: null
+};
+
+const provStyle = {
+  claude: ['var(--cl-bg)', 'var(--cl-fg)'],
+  codex: ['var(--cx-bg)', 'var(--cx-fg)'],
+  gemini: ['var(--gm-bg)', 'var(--gm-fg)'],
+  grok: ['var(--gk-bg)', 'var(--gk-fg)']
+};
+
+function flash(msg) {
+  const el = document.getElementById('statusMsg');
+  el.textContent = msg;
+  el.className = 'toast';
+  clearTimeout(flash._t);
+  flash._t = setTimeout(() => {
+    el.textContent = '변경 사항은 config.toml(주석 보존)에 즉시 저장됩니다';
+    el.className = '';
+  }, 2400);
+}
+
+function arcPath(cx, cy, r, fracStart, fracEnd) {
+  const a0 = (fracStart * 360 - 90) * Math.PI / 180;
+  const a1 = (fracEnd * 360 - 90) * Math.PI / 180;
+  const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0);
+  const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+  const large = (fracEnd - fracStart) > 0.5 ? 1 : 0;
+  return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+
+function ringSvg(a, slim) {
+  const sz = slim ? 28 : 38;
+  const C = 94.25;
+  const uLen = (a.used / 100) * C;
+  const tickDeg = a.elapsed * 3.6;
+  const [cbg, cfg] = provStyle[a.provider];
+  const isOver = a.used < 100 && a.used > a.elapsed + 10;
+  const hasGap = a.elapsed - a.used > 5;
+  const gapPath = hasGap ? arcPath(20, 20, 15, (a.used + 2) / 100, (a.elapsed - 2.2) / 100) : '';
+  const overPath = isOver ? arcPath(20, 20, 15, a.elapsed / 100, a.used / 100) : '';
+  const baseLen = isOver ? (a.elapsed / 100) * C : uLen;
+  let badgeHtml = '';
+  if (state.showRank && a.badge === 'done') {
+    badgeHtml = `<circle cx="33" cy="7" r="6" fill="var(--bd-green)" stroke="var(--bd-halo)" stroke-width="1.5"/>
+                 <path d="M30.5 7.2l1.6 1.7 3.2-3.4" fill="none" stroke="var(--bd-on-green)" stroke-width="1.6" stroke-linecap="round"/>`;
+  } else if (state.showRank && a.badge) {
+    badgeHtml = `<circle cx="33" cy="7" r="6" fill="var(--bd-amber)" stroke="var(--bd-halo)" stroke-width="1.5"/>
+                 <text x="33" y="10.2" text-anchor="middle" font-size="8.5" font-weight="700" fill="var(--bd-on-amber)">${a.badge}</text>`;
+  }
+  return `<svg width="${sz}" height="${sz}" viewBox="0 0 40 40">
+    <circle cx="20" cy="20" r="15" fill="none" stroke="var(--bd-track)" stroke-width="4"/>
+    <circle cx="20" cy="20" r="15" fill="none" stroke="var(--bd-fg)" stroke-width="4" stroke-dasharray="${baseLen.toFixed(1)} ${C}" transform="rotate(-90 20 20)"/>
+    ${isOver ? `<path d="${overPath}" fill="none" stroke="var(--bd-violet)" stroke-width="4"/>` : ''}
+    ${hasGap ? `<path d="${gapPath}" fill="none" stroke="var(--bd-amber)" stroke-width="4" stroke-dasharray="3.2 2"/>` : ''}
+    ${a.locked ? `<circle cx="20" cy="20" r="11.3" fill="none" stroke="var(--bd-violet)" stroke-width="1.5"/>` : ''}
+    <line x1="20" y1="1.5" x2="20" y2="9.5" stroke="var(--bd-halo)" stroke-width="3.6" transform="rotate(${tickDeg} 20 20)"/>
+    <line x1="20" y1="2" x2="20" y2="9" stroke="var(--bd-fg)" stroke-width="2" transform="rotate(${tickDeg} 20 20)"/>
+    <circle cx="20" cy="20" r="9.4" fill="${cbg}"/>
+    <text x="20" y="23.5" text-anchor="middle" font-size="${a.initial.length > 1 ? 8.5 : 10}" font-weight="700" fill="${cfg}">${a.initial}</text>
+    ${badgeHtml}
+  </svg>`;
+}
+
+function renderRail() {
+  const rail = document.getElementById('liveRail');
+  rail.className = 'rail-strip'
+    + (state.density === 'slim' ? ' slim' : '')
+    + (state.density === 'capsule' ? ' capsule-only' : '')
+    + (state.caption === 'none' ? ' no-cap' : '');
+  document.getElementById('capSub').textContent =
+    state.metric === 'remaining' ? '62% 남음 · 1일 3시간' : '38% 사용 · 1일 3시간';
+
+  const wrap = document.getElementById('ringsWrap');
+  wrap.innerHTML = '';
+  const visible = state.accounts.filter(a => a.enabled);
+  visible.forEach((a, i) => {
+    if (i > 0 && visible[i - 1].provider !== a.provider) {
+      const sep = document.createElement('div');
+      sep.className = 'ring-sep';
+      wrap.appendChild(sep);
+    }
+    const cell = document.createElement('div');
+    cell.className = 'ring-cell';
+    const pctText = state.metric === 'remaining' ? `${100 - a.used}%` : `${a.used}%`;
+    const lockSvg = `<svg width="9" height="9" viewBox="0 0 16 16" style="vertical-align:-1px;margin-right:2px"><path d="M5.4 7.6V5.6a2.6 2.6 0 0 1 5.2 0v2" fill="none" stroke="currentColor" stroke-width="1.8"/><rect x="3.5" y="7.2" width="9" height="6.8" rx="1.4" fill="currentColor"/></svg>`;
+    const capText = state.caption === 'pct' ? pctText : (a.locked ? `${lockSvg}${a.reset}` : a.reset);
+    cell.innerHTML = ringSvg(a, state.density === 'slim') + `<span class="ring-cap ${a.locked ? 'lock' : ''}">${capText}</span>`;
+    wrap.appendChild(cell);
+  });
+}
+
+function renderAccounts() {
+  document.getElementById('accTabBtn').textContent = `계정 (${state.accounts.length})`;
+  const list = document.getElementById('accListA');
+  list.innerHTML = '';
+  state.accounts.forEach((a, idx) => {
+    const item = document.createElement('div');
+    item.className = 'acc-item' + (state.openId === a.id ? ' open' : '');
+    item.innerHTML = `
+      <div class="acc-row" data-toggle="${a.id}">
+        <span class="chip chip-${a.provider}">${a.initial}</span>
+        <div class="acc-meta">
+          <div class="acc-name">${a.label} <span class="tag ok">${a.status}</span></div>
+          <div class="acc-sub">${a.id} · ${a.source}${a.dir ? ' · ' + a.dir : ''}</div>
+        </div>
+        <button class="mini-icon-btn" data-move="${idx}:-1" title="위로" type="button">↑</button>
+        <button class="mini-icon-btn" data-move="${idx}:1" title="아래로" type="button">↓</button>
+        <button class="switch ${a.enabled ? 'on' : ''}" data-en="${idx}" type="button" title="표시 여부"></button>
+      </div>
+      <div class="acc-drawer">
+        <div class="form-grid">
+          <div class="field">
+            <label>표시 이름</label>
+            <input type="text" value="${a.label}" data-edit="${idx}:label">
+          </div>
+          <div class="field">
+            <label>링 이니셜 (1~2자)</label>
+            <input type="text" maxlength="2" value="${a.initial}" data-edit="${idx}:initial">
+          </div>
+          <div class="field">
+            <label>수집 경로</label>
+            <select data-edit="${idx}:source">
+              <option value="official" ${a.source==='official'?'selected':''}>공식 경로만 (기본)</option>
+              <option value="official-then-unofficial" ${a.source==='official-then-unofficial'?'selected':''}>공식 우선 → 비공식</option>
+              <option value="unofficial" ${a.source==='unofficial'?'selected':''}>비공식 경로만</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>설정 폴더 (config_dir)</label>
+            <input type="text" value="${a.dir}" placeholder="${a.provider==='gemini'?'Gemini는 미지원':'기본 폴더 사용'}" ${a.provider==='gemini'?'disabled':''} data-edit="${idx}:dir">
+          </div>
+        </div>
+        <div class="drawer-foot">
+          <button class="btn btn-danger" data-del="${idx}" type="button">계정 삭제</button>
+          <button class="btn btn-primary" data-close="${a.id}" type="button">완료</button>
+        </div>
+      </div>`;
+    list.appendChild(item);
+  });
+
+  list.querySelectorAll('[data-toggle]').forEach(el => {
+    el.addEventListener('click', e => {
+      if (e.target.closest('button')) return;
+      const id = el.dataset.toggle;
+      state.openId = state.openId === id ? null : id;
+      renderAccounts();
+    });
+  });
+  list.querySelectorAll('[data-en]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const i = +btn.dataset.en;
+      state.accounts[i].enabled = !state.accounts[i].enabled;
+      renderRail();
+      renderAccounts();
+      flash(`${state.accounts[i].label} ${state.accounts[i].enabled ? '표시' : '숨김'} 반영됨`);
+    });
+  });
+  list.querySelectorAll('[data-move]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const [i, d] = btn.dataset.move.split(':').map(Number);
+      const j = i + d;
+      if (j < 0 || j >= state.accounts.length) return;
+      [state.accounts[i], state.accounts[j]] = [state.accounts[j], state.accounts[i]];
+      renderRail();
+      renderAccounts();
+      flash('레일 순서가 변경되었습니다');
+    });
+  });
+  list.querySelectorAll('[data-edit]').forEach(inp => {
+    inp.addEventListener('input', () => {
+      const [i, key] = inp.dataset.edit.split(':');
+      state.accounts[+i][key] = inp.value;
+      renderRail();
+    });
+  });
+  list.querySelectorAll('[data-del]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const i = +btn.dataset.del;
+      const removed = state.accounts.splice(i, 1)[0];
+      state.openId = null;
+      renderRail();
+      renderAccounts();
+      flash(`"${removed.label}" 설정에서 삭제됨 (CLI 로그인 유지)`);
+    });
+  });
+  list.querySelectorAll('[data-close]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      state.openId = null;
+      renderAccounts();
+      flash('계정 설정 저장됨');
+    });
+  });
+}
+
+// Tabs
+document.querySelectorAll('.seg-tab').forEach(tab => {
+  tab.addEventListener('click', () => {
+    document.querySelectorAll('.seg-tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.tab-pane').forEach(p => p.classList.remove('active'));
+    tab.classList.add('active');
+    document.getElementById('pane-' + tab.dataset.tab).classList.add('active');
+  });
+});
+
+// Option pill groups
+document.querySelectorAll('.pills').forEach(group => {
+  group.querySelectorAll('.pill-btn').forEach(btn => {
+    btn.addEventListener('click', () => {
+      group.querySelectorAll('.pill-btn').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      const g = group.dataset.group, v = btn.dataset.val;
+      if (g === 'density') {
+        state.density = v;
+        document.getElementById('densityNote').textContent =
+          v === 'standard' ? '56px 표준' : v === 'slim' ? '40px 슬림' : '지금 캡슐만';
+        renderRail();
+      } else if (g === 'caption') {
+        state.caption = v;
+        renderRail();
+      } else if (g === 'metric') {
+        state.metric = v;
+        renderRail();
+      } else if (g === 'theme') {
+        const panel = document.getElementById('panelA');
+        if (v === 'system') panel.removeAttribute('data-theme');
+        else panel.setAttribute('data-theme', v);
+      }
+      flash('표시 설정이 즉시 반영되었습니다');
+    });
+  });
+});
+
+document.getElementById('opacityRange').addEventListener('input', e => {
+  document.getElementById('opacityVal').textContent = e.target.value + '%';
+});
+document.getElementById('swRank').addEventListener('click', function() {
+  this.classList.toggle('on');
+  state.showRank = this.classList.contains('on');
+  renderRail();
+});
+['swGhost', 'swAutostart', 'swFullscreen'].forEach(id => {
+  document.getElementById(id).addEventListener('click', function() {
+    this.classList.toggle('on');
+    flash('설정이 변경되었습니다');
+  });
+});
+document.getElementById('btnScanA').addEventListener('click', () => {
+  if (!state.accounts.some(a => a.id === 'claude-c')) {
+    state.accounts.splice(2, 0, { id: 'claude-c', provider: 'claude', label: 'Claude C', initial: 'C', used: 24, elapsed: 45, reset: '3일 19h', enabled: true, dir: '~/.claude-c', source: 'official', status: '새로 감지됨 · Pro' });
+    renderRail();
+    renderAccounts();
+    flash('새 로그인 ~/.claude-c 를 감지해 추가했습니다');
+  } else {
+    flash('새로 감지된 로그인이 없습니다');
+  }
+});
+document.getElementById('btnAddA').addEventListener('click', () => {
+  const n = state.accounts.length + 1;
+  const id = 'claude-' + n;
+  state.accounts.push({ id, provider: 'claude', label: '새 계정 ' + n, initial: 'N', used: 0, elapsed: 15, reset: '미확인', enabled: true, dir: '~/.claude-new', source: 'official', status: '새 계정' });
+  state.openId = id;
+  renderRail();
+  renderAccounts();
+  flash('새 계정이 추가되었습니다 · 세부 정보를 입력하세요');
+});
+document.getElementById('backBtn').addEventListener('click', () => flash('기존 소진 순서 · 테이블 화면으로 돌아갑니다'));
+
+renderRail();
+renderAccounts();
+</script>
+</body>
+</html>

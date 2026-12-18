@@ -4,6 +4,8 @@
 //! Unknown keys are ignored so that an older build can read a newer file.
 //! Validation messages are in Korean because they are shown to the user.
 
+mod preserving;
+
 use std::path::Path;
 
 use serde::{Deserialize, Deserializer, Serialize};
@@ -24,8 +26,8 @@ pub const MAX_ID_LEN: usize = 32;
 /// A commented example configuration. Tests parse and validate it, so it
 /// always matches the schema. The app can write it out as a starting point.
 pub const EXAMPLE_CONFIG: &str = r#"# burndeck 설정 (이 PC 전용). 저장하면 다음 갱신 때 반영됩니다.
-# 이 파일은 사람이 고치는 파일입니다. 프로그램은 이 파일을 고쳐 쓰지 않으므로
-# 주석이나 메모를 자유롭게 추가해도 됩니다. 모르는 키는 무시됩니다.
+# 설정 창에서 저장하면 계정 목록을 다시 씁니다. 원본은 처음 한 번 config.toml.bak에 보관합니다.
+# 모르는 키는 무시됩니다.
 
 [general]
 # 계정당 조회 간격(분). 실제 간격은 ±20% 흔들립니다.
@@ -38,6 +40,14 @@ dock = "top"
 ghost = false
 # Windows 시작 시 실행
 autostart = false
+density = "standard" # standard | slim | capsule · 레일 크기와 표시 형태
+caption = "reset" # reset | percent | hidden · 링 아래 리셋 시간, 비율 또는 숨김
+metric = "auto" # auto | remaining | used · 자동은 추천에 잔여량, 상세에 사용량 표시
+theme = "system" # system | dark | light · 화면 테마
+idle_opacity = 88 # 대기 중 불투명도(60~100)
+show_rank_badges = true # 링에 순위 표시
+hide_in_fullscreen = true # 전체 화면 앱 사용 중 숨김
+vertical_on_side = true # 좌우에 붙이면 세로 배치
 # 처음 놓일 위치. 드래그해서 옮긴 위치와 메뉴에서 바꾼 값은 이 파일이 아니라
 # 별도 상태 파일에 기억되고, 그쪽이 우선합니다.
 # position = { x = 696, y = 8 }
@@ -119,8 +129,8 @@ initial = "Gk"
 /// The schema help as a block of TOML comments. [`Config::to_toml_with_help`]
 /// puts it at the top of a generated first-run file.
 pub const CONFIG_HELP: &str = r#"# burndeck 설정 (이 PC 전용). 저장하면 다음 갱신 때 반영됩니다.
-# 이 파일은 사람이 고치는 파일입니다. 프로그램은 이 파일을 고쳐 쓰지 않으므로
-# 주석이나 메모를 자유롭게 추가해도 됩니다. 모르는 키는 무시됩니다.
+# 설정 창에서 저장하면 계정 목록을 다시 씁니다. 원본은 처음 한 번 config.toml.bak에 보관합니다.
+# 모르는 키는 무시됩니다.
 #
 # [general]
 #   poll_minutes   계정당 조회 간격(분, 기본 10). 실제 간격은 ±20% 흔들립니다.
@@ -129,6 +139,14 @@ pub const CONFIG_HELP: &str = r#"# burndeck 설정 (이 PC 전용). 저장하면
 #   dock           "top"(기본) | "bottom" | "left" | "right" | "free"
 #   ghost          true면 유령 모드(마우스 통과)로 시작
 #   autostart      값을 바꾸면 Windows 시작 시 실행 설정에 반영 (true로 켜기)
+#   density              standard | slim | capsule · 레일 크기와 표시 형태 (기본 "standard")
+#   caption              reset | percent | hidden · 링 아래 리셋 시간, 비율 또는 숨김 (기본 "reset")
+#   metric               auto | remaining | used · 자동은 추천에 잔여량, 상세에 사용량 표시 (기본 "auto")
+#   theme                system | dark | light · 화면 테마 (기본 "system")
+#   idle_opacity         대기 중 불투명도(60~100) (기본 88)
+#   show_rank_badges     링에 순위 표시 (기본 true)
+#   hide_in_fullscreen   전체 화면 앱 사용 중 숨김 (기본 true)
+#   vertical_on_side     좌우에 붙이면 세로 배치 (기본 true)
 #   position       처음 놓일 위치, 예: { x = 696, y = 8 }
 #   드래그해서 옮긴 위치와 메뉴에서 바꾼 값은 별도 상태 파일에 기억되고 우선합니다.
 #
@@ -164,6 +182,8 @@ pub enum ConfigError {
     /// The file does not exist. The app usually answers with
     /// [`Config::default_for_detected`].
     NotFound,
+    /// An external edit invalidated the settings window’s copy.
+    Conflict,
     Io(std::io::Error),
     /// TOML syntax or type error; the message carries line and column.
     Parse(String),
@@ -174,6 +194,7 @@ pub enum ConfigError {
 impl core::fmt::Display for ConfigError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
+            ConfigError::Conflict => f.write_str("외부에서 config.toml이 수정되었습니다"),
             ConfigError::NotFound => f.write_str("설정 파일이 없습니다"),
             ConfigError::Io(e) => write!(f, "설정 파일을 읽거나 쓸 수 없습니다: {e}"),
             ConfigError::Parse(m) => write!(f, "설정 파일 형식 오류: {m}"),
@@ -288,9 +309,68 @@ pub struct Position {
     pub y: i32,
 }
 
-/// `[rail]`
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+macro_rules! rail_choice {
+    ($name:ident, $key:literal, $first:ident => $default:literal, $($variant:ident => $value:literal),+) => {
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+        #[serde(rename_all = "lowercase")]
+        pub enum $name {
+            #[default]
+            $first, $($variant),+
+        }
+        impl $name {
+            pub const ALL: [Self; 3] = [Self::$first, $(Self::$variant),+];
+            pub fn as_str(self) -> &'static str {
+                match self { Self::$first => $default, $(Self::$variant => $value),+ }
+            }
+            pub fn parse(s: &str) -> Option<Self> {
+                Self::ALL.into_iter().find(|v| v.as_str().eq_ignore_ascii_case(s.trim()))
+            }
+        }
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                de_choice(d, $key, Self::parse, &Self::ALL.map(Self::as_str))
+            }
+        }
+    };
+}
+
+fn is_default<T: Default + PartialEq>(v: &T) -> bool {
+    *v == T::default()
+}
+fn default_opacity() -> u8 {
+    88
+}
+fn is_default_opacity(v: &u8) -> bool {
+    *v == default_opacity()
+}
+
+rail_choice!(RailDensity, "density", Standard => "standard", Slim => "slim", Capsule => "capsule");
+rail_choice!(RailCaption, "caption", Reset => "reset", Percent => "percent", Hidden => "hidden");
+rail_choice!(MetricDisplay, "metric", Auto => "auto", Remaining => "remaining", Used => "used");
+rail_choice!(ThemePref, "theme", System => "system", Dark => "dark", Light => "light");
+
+/// Rail placement and display preferences.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Rail {
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub density: RailDensity,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub caption: RailCaption,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub metric: MetricDisplay,
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub theme: ThemePref,
+    #[serde(
+        default = "default_opacity",
+        skip_serializing_if = "is_default_opacity"
+    )]
+    pub idle_opacity: u8,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub show_rank_badges: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub hide_in_fullscreen: bool,
+    #[serde(default = "default_true", skip_serializing_if = "is_true")]
+    pub vertical_on_side: bool,
     #[serde(default)]
     pub dock: Dock,
     /// Click-through mode.
@@ -305,6 +385,25 @@ pub struct Rail {
     pub position: Option<Position>,
 }
 
+impl Default for Rail {
+    fn default() -> Self {
+        Self {
+            dock: Dock::default(),
+            ghost: false,
+            autostart: false,
+            position: None,
+            density: RailDensity::default(),
+            caption: RailCaption::default(),
+            metric: MetricDisplay::default(),
+            theme: ThemePref::default(),
+            idle_opacity: default_opacity(),
+            show_rank_badges: default_true(),
+            hide_in_fullscreen: default_true(),
+            vertical_on_side: default_true(),
+        }
+    }
+}
+
 impl Rail {
     /// The rail settings in effect: the config values, with every value the
     /// app has stored in the [`UiState`] taking precedence.
@@ -314,6 +413,8 @@ impl Rail {
             ghost: ui.ghost.unwrap_or(self.ghost),
             autostart: ui.autostart.unwrap_or(self.autostart),
             position: ui.position.or(self.position),
+            density: ui.density.unwrap_or(self.density),
+            ..self.clone()
         }
     }
 }
@@ -322,12 +423,16 @@ impl Rail {
 /// and what was toggled in the menu.
 ///
 /// This lives in its own JSON file (path supplied by the caller, normally
-/// next to the snapshots) so that the app never rewrites `config.toml`,
-/// which would drop the user's comments and any key this build does not
-/// know. `None` means "not set here, use the config value"; see
-/// [`Rail::overlaid`].
+/// next to the snapshots) so quick toggles leave the config alone.
+/// An unset field inherits the config value through [`Rail::overlaid`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct UiState {
+    #[serde(
+        default,
+        deserialize_with = "de_lenient",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub density: Option<RailDensity>,
     #[serde(
         default,
         deserialize_with = "de_lenient",
@@ -606,6 +711,14 @@ impl Config {
             ));
             general.poll_minutes = DEFAULT_POLL_MINUTES;
         }
+        if let Some(toml::Value::Integer(value)) =
+            root.get_mut("rail").and_then(|r| r.get_mut("idle_opacity"))
+        {
+            if !(60..=100).contains(value) {
+                warnings.push("[rail] idle_opacity를 60~100 범위로 조정합니다".into());
+                *value = (*value).clamp(60, 100);
+            }
+        }
         let rail: Rail = lenient_section(root.remove("rail"), "rail", &mut warnings);
 
         let mut accounts: Vec<AccountConfig> = Vec::new();
@@ -705,6 +818,87 @@ impl Config {
         store::atomic_write(path, text.as_bytes()).map_err(ConfigError::Io)
     }
 
+    /// Save a settings edit, keeping the original bytes in a one-time backup.
+    pub fn save_preserving(&self, path: &Path) -> Result<(), ConfigError> {
+        let bytes = Self::disk_bytes(path)?;
+        self.save_preserving_if_unchanged(path, bytes.as_deref())
+            .map(|_| ())
+    }
+
+    fn disk_bytes(path: &Path) -> Result<Option<Vec<u8>>, ConfigError> {
+        match std::fs::read(path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(ConfigError::Io(e)),
+        }
+    }
+
+    /// Save against the exact bytes loaded by Settings. None means the file
+    /// was absent. Return the next baseline without a racy post-save read.
+    pub fn save_preserving_if_unchanged(
+        &self,
+        path: &Path,
+        expected_on_disk: Option<&[u8]>,
+    ) -> Result<Vec<u8>, ConfigError> {
+        static WRITER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = WRITER.lock().unwrap_or_else(|p| p.into_inner());
+        self.validate()?;
+        let current = Self::disk_bytes(path)?;
+        if current.as_deref() != expected_on_disk {
+            return Err(ConfigError::Conflict);
+        }
+        let Some(bytes) = current else {
+            use std::io::Write;
+            let bytes = self.to_toml_with_help()?.into_bytes();
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(ConfigError::Io)?;
+            }
+            let mut file = std::fs::File::create_new(path).map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => ConfigError::Conflict,
+                _ => ConfigError::Io(e),
+            })?;
+            file.write_all(&bytes).map_err(ConfigError::Io)?;
+            return Ok(bytes);
+        };
+        let existing = std::str::from_utf8(&bytes).map_err(|_| preserving::error())?;
+        let updated = self.update_toml_preserving(existing)?;
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(".bak");
+        let backup = Path::new(&backup);
+        match std::fs::symlink_metadata(backup) {
+            Ok(metadata) if metadata.is_file() => {}
+            Ok(_) => return Err(ConfigError::Io(std::io::ErrorKind::AlreadyExists.into())),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                store::atomic_write(backup, existing.as_bytes()).map_err(ConfigError::Io)?;
+            }
+            Err(e) => return Err(ConfigError::Io(e)),
+        }
+        use std::io::ErrorKind;
+        store::atomic_write_checked(path, updated.as_bytes(), || match std::fs::read(path) {
+            Ok(actual) if actual == bytes => Ok(()),
+            Err(e) if e.kind() != ErrorKind::NotFound => Err(e),
+            _ => Err(ErrorKind::AlreadyExists.into()),
+        })
+        .map_err(|e| {
+            if e.kind() == ErrorKind::AlreadyExists {
+                ConfigError::Conflict
+            } else {
+                ConfigError::Io(e)
+            }
+        })?;
+        Ok(updated.into_bytes())
+    }
+
+    /// Patch managed fields by account ID and validate the resulting TOML.
+    pub fn update_toml_preserving(&self, existing: &str) -> Result<String, ConfigError> {
+        self.validate()?;
+        let updated = preserving::rewrite(self, existing)?;
+        if Config::from_toml(&updated).ok().as_ref() != Some(self) {
+            return Err(preserving::error());
+        }
+        Ok(updated)
+    }
+
     /// Check every rule and report all problems at once.
     ///
     /// Rules: poll intervals are `1..=1440` minutes; each account id is
@@ -713,6 +907,9 @@ impl Config {
     /// not blank when present.
     pub fn validate(&self) -> Result<(), ConfigError> {
         let mut problems = Vec::new();
+        if !(60..=100).contains(&self.rail.idle_opacity) {
+            problems.push("[rail] idle_opacity는 60~100 사이여야 합니다".into());
+        }
         if let Some(problem) = poll_problem(self.general.poll_minutes) {
             problems.push(format!("[general] {problem}"));
         }
@@ -1007,7 +1204,8 @@ fn lenient_account(
     }
 }
 
-fn id_problem(id: &str) -> Option<String> {
+/// Check a local alias before using it as a snapshot file name.
+pub fn id_problem(id: &str) -> Option<String> {
     if id.is_empty() {
         return Some("id가 비어 있습니다".to_string());
     }
@@ -1388,6 +1586,182 @@ mod tests {
             Config::load_lenient(Path::new("no-such-dir/no-such-config.toml")),
             Err(ConfigError::NotFound)
         ));
+    }
+
+    #[test]
+    fn display_modes_default_parse_and_repair_independently() {
+        let default = Config::default();
+        let text = default.to_toml().unwrap();
+        assert!(!text.contains("density") && !text.contains("idle_opacity"));
+        assert_eq!(default.rail.idle_opacity, 88);
+        assert!(
+            default.rail.show_rank_badges
+                && default.rail.hide_in_fullscreen
+                && default.rail.vertical_on_side
+        );
+        let valid = "[rail]\ndensity='SLIM'\ncaption='Percent'\nmetric='USED'\ntheme='Light'\nidle_opacity=60\nshow_rank_badges=false\nvertical_on_side=false\nhide_in_fullscreen=false";
+        let c = Config::from_toml(valid).unwrap();
+        assert_eq!(c.rail.density, RailDensity::Slim);
+        assert_eq!(c.rail.caption, RailCaption::Percent);
+        assert_eq!(c.rail.metric, MetricDisplay::Used);
+        assert_eq!(c.rail.theme, ThemePref::Light);
+        assert!(!c.rail.show_rank_badges && !c.rail.vertical_on_side && !c.rail.hide_in_fullscreen);
+        assert_eq!(Config::from_toml(&c.to_toml().unwrap()).unwrap(), c);
+        for (bad, repaired) in [
+            ("-1", 60),
+            ("59", 60),
+            ("101", 100),
+            ("300", 100),
+            ("'bad'", 88),
+        ] {
+            let input = format!("[rail]\nidle_opacity={bad}\ncaption='future'\ndensity='capsule'");
+            assert!(Config::from_toml(&input).is_err());
+            let (c, warnings) = Config::from_toml_lenient(&input).unwrap();
+            assert_eq!(warnings.len(), 2);
+            assert_eq!(c.rail.idle_opacity, repaired);
+            assert_eq!(c.rail.caption, RailCaption::Reset);
+            assert_eq!(c.rail.density, RailDensity::Capsule);
+        }
+    }
+
+    #[test]
+    fn preserves_comments_unknown_sections_and_ordered_accounts() {
+        let old = "\u{feff}# header\n\n# notes\n[general] # hello\npoll_minutes = 15 # interval\nlater = [\n 1, 2\n]\n[rail]\n# keep\ndensity = 'slim' # mode\nfuture = \"\"\"\n[[accounts]]\n[rail]\n\"\"\"\n[rail.position]\nx = 10\ny = 20\n[[accounts]]\nid='a'\nprovider='claude'\ninitial='A'\n# notes below\n[notes]\nmemo='x#y'\n[[accounts]]\nid='b'\nprovider='codex'\ninitial='B'\n[[other]]\nfoo=true\n".replace('\n',"\r\n");
+        let mut c = Config::from_toml(&old).unwrap();
+        c.rail.position = None;
+        c.rail.density = RailDensity::Capsule;
+        c.general.poll_minutes = 20;
+        c.accounts.swap(0, 1);
+        c.accounts[0].label = "새 \"계정\"\n# two".into();
+        c.accounts[0].config_dir = Some(r"C:\O'Brien\path".into());
+        c.accounts
+            .push(AccountConfig::new("c", Provider::Grok, "C", "C"));
+        let new = c.update_toml_preserving(&old).unwrap();
+        assert!(new.starts_with("\u{feff}# header\r\n\r\n# notes\r\n[general] # hello"));
+        assert!(!new.replace("\r\n", "").contains('\n'));
+        for keep in [
+            "# keep",
+            "# interval",
+            "# mode",
+            "later = [\r\n 1, 2\r\n]",
+            "future = \"\"\"\r\n[[accounts]]\r\n[rail]\r\n\"\"\"",
+            "# notes below\r\n[notes]\r\nmemo='x#y'",
+            "[[other]]\r\nfoo=true",
+        ] {
+            assert!(new.contains(keep), "{keep}");
+        }
+        assert_eq!(Config::from_toml(&new).unwrap(), c);
+        assert_eq!(c.update_toml_preserving(&new).unwrap(), new);
+        c.accounts.clear();
+        c.rail.position = Some(Position { x: -5, y: 42 });
+        c.rail.density = RailDensity::Standard;
+        let empty = c.update_toml_preserving(&new).unwrap();
+        assert!(empty.contains("accounts = []\r\n[general]"));
+        assert_eq!(Config::from_toml(&empty).unwrap(), c);
+        c.accounts
+            .push(AccountConfig::new("d", Provider::Codex, "D", "D"));
+        let added = c.update_toml_preserving(&empty).unwrap();
+        assert!(!added.contains("accounts = []"));
+        assert_eq!(Config::from_toml(&added).unwrap(), c);
+    }
+
+    #[test]
+    fn preserving_handles_alternate_tables_and_adjacent_headers() {
+        let mut c = Config::default_for_detected(&[Provider::Codex.into()]);
+        c.rail.position = Some(Position { x: -6, y: 22 });
+        c.rail.density = RailDensity::Slim;
+        for source in [
+            "",
+            "# only a header",
+            "accounts = []",
+            "[notes]\narray = [[1],\n [2]]\n",
+            "[general]\n[rail]\n[[accounts]]\nid='old'\n",
+            "[rail]\nposition.x=1\nposition.y=2\n",
+            "rail.position.x=1\nrail.position.y=2\nrail.other=1\n",
+            "rail = { ghost = true, other=1 } # preserve\ngeneral = { poll_minutes = 5 }\n",
+            "accounts = [\n {id='old',provider='codex'},\n]\n",
+            "[rail]\n'caption' = 'percent' # keep\n[rail.future]\nfoo = 3\n",
+            "[[accounts]]\nlabel = \"\"\"\n[[accounts]]\n[general]\n\"\"\"\n",
+        ] {
+            let new = c.update_toml_preserving(source).unwrap();
+            assert_eq!(Config::from_toml(&new).unwrap(), c);
+            if source.contains("other") {
+                assert!(new.contains("other"));
+            }
+            assert_eq!(c.update_toml_preserving(&new).unwrap(), new);
+        }
+    }
+
+    #[test]
+    fn preserving_save_conflicts_on_comment_only_changes_creation_and_deletion() {
+        let dir = std::env::temp_dir().join(format!("burndeck-conflict-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let mut c = Config::default();
+        let old = c.save_preserving_if_unchanged(&path, None).unwrap();
+        assert!(matches!(
+            c.save_preserving_if_unchanged(&path, None),
+            Err(ConfigError::Conflict)
+        ));
+        let mut external = old.clone();
+        external.extend_from_slice(b"# outside\n");
+        std::fs::write(&path, &external).unwrap();
+        c.rail.ghost = true;
+        assert!(matches!(
+            c.save_preserving_if_unchanged(&path, Some(&old)),
+            Err(ConfigError::Conflict)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), external);
+        let updated = c
+            .save_preserving_if_unchanged(&path, Some(&external))
+            .unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), updated);
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(
+            c.save_preserving_if_unchanged(&path, Some(&updated)),
+            Err(ConfigError::Conflict)
+        ));
+        assert!(!path.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn preserving_save_checks_before_writing_and_backs_up_once() {
+        let dir = std::env::temp_dir().join(format!("burndeck-preserve-{}", std::process::id()));
+        let path = dir.join("config.toml");
+        let bak = path.with_extension("toml.bak");
+        let mut c = Config::default();
+        c.save_preserving(&path).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            c.to_toml_with_help().unwrap()
+        );
+        let original = format!("\u{feff}# custom\r\n{EXAMPLE_CONFIG}");
+        std::fs::write(&path, &original).unwrap();
+        c.rail.idle_opacity = 42;
+        assert!(c.save_preserving(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        assert!(!bak.exists());
+        c.rail.idle_opacity = 70;
+        std::fs::create_dir(&bak).unwrap();
+        assert!(c.save_preserving(&path).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
+        std::fs::remove_dir(&bak).unwrap();
+        c.save_preserving(&path).unwrap();
+        c.rail.metric = MetricDisplay::Remaining;
+        c.save_preserving(&path).unwrap();
+        assert_eq!(Config::load(&path).unwrap(), c);
+        assert_eq!(std::fs::read_to_string(&bak).unwrap(), original);
+        std::fs::write(&path, "[broken private input").unwrap();
+        assert!(!c
+            .save_preserving(&path)
+            .unwrap_err()
+            .to_string()
+            .contains("private"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[broken private input"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

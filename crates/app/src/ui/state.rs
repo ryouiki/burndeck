@@ -1,9 +1,9 @@
 //! What the app remembers between runs that is not user configuration:
-//! where the rail was dragged to, and the pin and ghost toggles.
+//! placement, density and the pin and ghost toggles.
 //!
 //! It lives in a small JSON file next to the snapshots
-//! (`%LOCALAPPDATA%\burndeck\ui.json`), never in `config.toml`: the app
-//! does not rewrite the file the user edits. The file is a superset of the
+//! (`%LOCALAPPDATA%\burndeck\ui.json`). Menu actions leave user edits
+//! intact. The file is a superset of the
 //! core's [`UiState`], so `UiState::load` reads it as well.
 
 use std::path::Path;
@@ -18,7 +18,7 @@ pub const FILE_NAME: &str = "ui.json";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct AppState {
     /// Dock, position (the collapsed rail body's top-left corner in
-    /// virtual-screen pixels), ghost mode, autostart.
+    /// virtual-screen pixels), density, ghost mode, autostart.
     #[serde(flatten)]
     pub ui: UiState,
     /// The panel stays expanded when the user clicks elsewhere.
@@ -39,6 +39,9 @@ impl AppState {
     /// A config edit supersedes the corresponding override. Changing a
     /// different key (e.g. autostart) leaves the user's placement alone.
     pub fn reconcile(&mut self, old: &burndeck_core::Rail, new: &burndeck_core::Rail) {
+        if old.density != new.density {
+            self.ui.density = None;
+        }
         if old.ghost != new.ghost {
             self.ui.ghost = None;
         }
@@ -94,6 +97,7 @@ mod tests {
         let path = temp_file("round-trip.json");
         let state = AppState {
             ui: UiState {
+                density: Some(burndeck_core::RailDensity::Slim),
                 dock: Some(Dock::Bottom),
                 position: Some(Position { x: -1272, y: 920 }),
                 ghost: Some(true),

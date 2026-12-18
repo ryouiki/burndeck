@@ -7,7 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use burndeck_collect::{collector, detect, fetch_report, util::now_epoch, Ctx};
 
-mod autostart;
+pub(crate) mod autostart;
 mod cooldown;
 use burndeck_core::config::jittered_poll_secs;
 use burndeck_core::time::{DAY, HOUR, MINUTE};
@@ -64,6 +64,7 @@ pub(crate) fn config_or_detect(paths: &Paths, ctx: &Ctx) -> Result<Config, Confi
 /// Never forward raw TOML errors: they may quote the offending line.
 pub(crate) fn problem(error: &ConfigError) -> &'static str {
     match error {
+        ConfigError::Conflict => "외부에서 config.toml이 수정되었습니다.",
         ConfigError::NotFound => "config.toml 파일이 없습니다.",
         ConfigError::Io(_) => "config.toml 파일을 읽거나 쓸 수 없습니다.",
         ConfigError::Parse(_) => "config.toml 형식 오류입니다. TOML 문법과 값의 종류를 확인하세요.",
@@ -372,7 +373,11 @@ impl Worker {
                 loop {
                     let wait = next(&self.schedules).map_or(DAY, |t| t.saturating_sub(now_epoch()));
                     match self.shared.wait(Duration::from_secs(wait.max(0) as u64)) {
-                        Wake::Shutdown => break,
+                        Wake::Shutdown => {
+                            self.cleanup_pending();
+                            break;
+                        }
+                        Wake::Reload => self.reload_now(now_epoch()),
                         Wake::Minute => self.tick(now_epoch()),
                         Wake::Refresh => self.round(true),
                         Wake::Timeout => self.round(false),
@@ -386,14 +391,88 @@ impl Worker {
         if now >= self.prune_at {
             let mut history = self.shared.read(|m| m.history.clone());
             prune(&self.paths, &mut history, now);
-            self.shared.update(|m| m.history = history);
+            self.shared.update(|m| {
+                m.history = history;
+                m.hide_previous_logins();
+            });
             self.prune_at = now + DAY;
         }
         let stamp = modified(&self.paths);
         if stamp == self.stamp && stamp.is_some() {
             return;
         }
+        self.reload(now, stamp);
+    }
+
+    fn reload_now(&mut self, now: EpochSecs) {
+        self.reload(now, modified(&self.paths));
+    }
+
+    // Drain only on the worker, after earlier fetches and their writes have
+    // finished. Use the latest saved config to protect quickly reused IDs.
+    fn cleanup_pending(&mut self) {
+        let (mut invalidated, removed) = self.shared.stage(|m| {
+            (
+                std::mem::take(&mut m.logins),
+                std::mem::take(&mut m.removed_accounts),
+            )
+        });
+        let login_count = invalidated.len();
+        if !removed.is_empty() {
+            match Config::load(&self.paths.config) {
+                Ok(config) => invalidated.extend(
+                    removed
+                        .into_iter()
+                        .filter(|(id, _)| config.account(id).is_none()),
+                ),
+                Err(_) => {
+                    self.stamp = None;
+                    self.shared.stage(|m| m.removed_accounts.extend(removed));
+                }
+            }
+        }
+        if invalidated.is_empty() {
+            return;
+        }
+        let keep = |id: &str| !invalidated.iter().any(|(old, _)| old == id);
+        self.shared.update(|m| {
+            m.states.retain(|s| keep(&s.id));
+            m.history.retain_accounts(keep);
+        });
+        // Read disk independently: the UI may already have hidden the old
+        // series and a final in-flight append may now be present on disk.
+        let history_result = History::load(&self.paths.history_file()).and_then(|mut history| {
+            if history.retain_accounts(keep) > 0 {
+                history.save(&self.paths.history_file())?;
+            }
+            Ok(())
+        });
+        for (i, (id, provider)) in invalidated.into_iter().enumerate() {
+            if self.paths.remove_account_state(&id, provider).is_err() || history_result.is_err() {
+                // A reader can temporarily deny deletion on Windows. Retry
+                // next minute and never publish or poll a stale profile.
+                self.paths.log("account cache cleanup deferred");
+                self.stamp = None;
+                self.shared.stage(|m| {
+                    if i < login_count {
+                        m.logins.push((id, provider));
+                    } else {
+                        m.removed_accounts.push((id, provider));
+                    }
+                });
+            }
+        }
+    }
+
+    fn reload(&mut self, now: EpochSecs, stamp: Option<SystemTime>) {
         self.stamp = stamp;
+        self.cleanup_pending();
+        // Also suspend affected accounts if the config itself cannot be read.
+        self.shared.read(|m| {
+            self.schedules
+                .retain(|slot| !m.logins.iter().any(|(id, _)| id == &slot.id))
+        });
+        let pending = self.shared.read(|m| m.pending_config.clone());
         let config = match Config::load(&self.paths.config) {
             Ok(c) => c,
             Err(e) => {
@@ -429,6 +508,8 @@ impl Worker {
         bind_history(&self.paths, &mut history, &states);
         let model = Model::new(config, states, history);
         let mut updated = schedules(&model, &self.ctx, now);
+        self.shared
+            .read(|m| updated.retain(|slot| !m.logins.iter().any(|(id, _)| id == &slot.id)));
         for slot in &mut updated {
             if let Some(previous) = self
                 .schedules
@@ -460,11 +541,15 @@ impl Worker {
         }
         self.schedules = updated;
         self.shared.update(|m| {
+            if m.pending_config == pending {
+                m.pending_config = None;
+            }
             m.config = model.config;
             m.states = model.states;
             m.history = model.history;
             m.config_problem = None;
             m.next_refresh = next(&self.schedules);
+            m.hide_previous_logins();
         });
         self.paths.log("config reloaded");
     }
@@ -480,7 +565,7 @@ impl Worker {
         let config = self.shared.read(|m| m.config.clone());
         let mut started = false;
         for i in 0..self.schedules.len() {
-            if self.shared.is_shutting_down() {
+            if self.shared.is_shutting_down() || self.shared.has_pending_reload() {
                 break;
             }
             let schedule = &self.schedules[i];
@@ -548,7 +633,10 @@ impl Worker {
         now: EpochSecs,
     ) {
         let id = &account.id;
-        let (state, sample) = self.shared.stage(|model| {
+        let Some((state, sample)) = self.shared.stage(|model| {
+            if model.logins.iter().any(|(pending, _)| pending == id) {
+                return None;
+            }
             let state = model.state_mut(id);
             let changed = state.apply(result, now);
             let state = state.clone();
@@ -561,8 +649,10 @@ impl Worker {
                         .history
                         .record_recent(id, r, account.primary_scope.as_deref(), now)
                 });
-            (state, sample)
-        });
+            Some((state, sample))
+        }) else {
+            return;
+        };
         if let Some(sample) = sample {
             if store::append_bound_sample(
                 &self.paths.history_file(),

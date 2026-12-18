@@ -1,0 +1,610 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>시안 C · 빠른 표시 팝오버 + 마스터-디테일 계정 스튜디오</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    font-family: 'Segoe UI Variable Text', 'Pretendard', 'Malgun Gothic', var(--font-sans, system-ui), sans-serif;
+    font-variant-numeric: tabular-nums;
+    line-height: 1.45;
+  }
+
+  .wrap {
+    --c-bg: var(--card, #1c1c1e);
+    --c-side: var(--secondary, #161618);
+    --c-elev: color-mix(in srgb, var(--foreground, #fff) 4.5%, var(--c-bg));
+    --c-fg: var(--foreground, #f2f2f3);
+    --c-muted: var(--muted-foreground, #a8a8b4);
+    --c-border: var(--border, rgba(255,255,255,0.09));
+    --c-border-s: color-mix(in srgb, var(--foreground, #fff) 16%, transparent);
+    --c-hover: color-mix(in srgb, var(--foreground, #fff) 6%, transparent);
+    --c-track: color-mix(in srgb, var(--foreground, #fff) 13%, transparent);
+    --c-amber: var(--warning, #ffb224);
+    --c-on-amber: #3a2400;
+    --c-green: var(--success, #46d39a);
+    --c-violet: #b9a4ff;
+    --c-red: var(--destructive, #ff5d5d);
+    --cl-bg: rgba(217,139,102,0.22); --cl-fg: #e69d78;
+    --cx-bg: rgba(77,182,172,0.22); --cx-fg: #5dd4c7;
+    --gm-bg: rgba(90,169,255,0.22); --gm-fg: #76baff;
+    --gk-bg: rgba(160,164,174,0.22); --gk-fg: var(--c-fg);
+
+    width: 100%;
+    max-width: 712px;
+    margin: 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+  .wrap[data-theme="dark"] {
+    --c-bg: #1c1c1e; --c-side: #151517; --c-elev: #242428;
+    --c-fg: #f2f2f3; --c-muted: #b2b2bc;
+    --c-border: rgba(255,255,255,0.08); --c-border-s: rgba(255,255,255,0.16);
+    --c-hover: rgba(255,255,255,0.06); --c-track: rgba(255,255,255,0.13);
+    --c-amber: #ffb224; --c-on-amber: #3a2400; --c-green: #46d39a; --c-red: #ff5d5d;
+    --cl-bg: rgba(217,139,102,0.22); --cl-fg: #ffe0cb;
+    --cx-bg: rgba(77,182,172,0.22); --cx-fg: #bbfff1;
+    --gm-bg: rgba(90,169,255,0.22); --gm-fg: #d8efff;
+    --gk-bg: rgba(196,199,206,0.22); --gk-fg: #f2f2f3;
+  }
+  .wrap[data-theme="light"] {
+    --c-bg: #fafafb; --c-side: #f0f0f3; --c-elev: #ffffff;
+    --c-fg: #1b1b1f; --c-muted: #555560;
+    --c-border: rgba(0,0,0,0.08); --c-border-s: rgba(0,0,0,0.16);
+    --c-hover: rgba(0,0,0,0.05); --c-track: rgba(0,0,0,0.11);
+    --c-amber: #874a00; --c-on-amber: #ffffff; --c-green: #006647; --c-red: #d92d20;
+    --cl-bg: rgba(181,98,58,0.18); --cl-fg: #602000;
+    --cx-bg: rgba(15,143,120,0.18); --cx-fg: #00382d;
+    --gm-bg: rgba(47,111,228,0.18); --gm-fg: #092f68;
+    --gk-bg: rgba(74,77,85,0.15); --gk-fg: #1b1b1f;
+  }
+
+  .layer-label {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: var(--muted-foreground, #999);
+    letter-spacing: 0.03em;
+    margin-bottom: -6px;
+  }
+
+  /* PART 1: Quick Display Popover */
+  .quick-bar {
+    background: var(--c-bg);
+    color: var(--c-fg);
+    border: 1px solid var(--c-border-s);
+    border-radius: 14px;
+    padding: 10px 14px;
+    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.18);
+  }
+  .qb-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 9px;
+    flex-wrap: wrap;
+  }
+  .qb-title { font-size: 12px; font-weight: 700; display: flex; align-items: center; gap: 7px; }
+  .qb-pill {
+    font-size: 10px; font-weight: 600; padding: 1px 7px; border-radius: 99px;
+    background: color-mix(in srgb, var(--c-amber) 16%, transparent); color: var(--c-amber);
+  }
+  .qb-controls {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+  }
+  @media (max-width: 580px) { .qb-controls { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .qb-cell {
+    background: var(--c-elev);
+    border: 1px solid var(--c-border);
+    border-radius: 9px;
+    padding: 7px 8px;
+  }
+  .qb-cell-lbl { font-size: 10px; font-weight: 600; color: var(--c-muted); margin-bottom: 5px; }
+  .mini-seg { display: flex; gap: 3px; }
+  .mini-seg button {
+    flex: 1;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--c-muted);
+    font-family: inherit;
+    font-size: 10.5px;
+    font-weight: 600;
+    padding: 3px 4px;
+    border-radius: 6px;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .mini-seg button:hover { background: var(--c-hover); color: var(--c-fg); }
+  .mini-seg button.active {
+    background: color-mix(in srgb, var(--c-amber) 18%, transparent);
+    border-color: var(--c-amber);
+    color: var(--c-amber);
+  }
+
+  /* PART 2: Master-Detail Account Studio */
+  .studio {
+    background: var(--c-bg);
+    color: var(--c-fg);
+    border: 1px solid var(--c-border-s);
+    border-radius: 12px;
+    box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22);
+    overflow: hidden;
+  }
+  .studio-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 9px 14px;
+    background: var(--c-side);
+    border-bottom: 1px solid var(--c-border);
+    font-size: 12px;
+    font-weight: 700;
+  }
+  .studio-grid {
+    display: grid;
+    grid-template-columns: 224px minmax(0, 1fr);
+    min-height: 360px;
+  }
+  @media (max-width: 560px) { .studio-grid { grid-template-columns: 1fr; } }
+
+  /* Master List */
+  .master {
+    background: var(--c-side);
+    border-right: 1px solid var(--c-border);
+    display: flex;
+    flex-direction: column;
+  }
+  .master-actions {
+    display: flex;
+    gap: 5px;
+    padding: 9px;
+    border-bottom: 1px solid var(--c-border);
+  }
+  .master-list {
+    padding: 6px;
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: 1;
+  }
+  .m-item {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 7px 8px;
+    border-radius: 8px;
+    border: 1px solid transparent;
+    cursor: pointer;
+  }
+  .m-item:hover { background: var(--c-hover); }
+  .m-item.active {
+    background: var(--c-elev);
+    border-color: var(--c-amber);
+  }
+  .m-item.off { opacity: 0.5; }
+  .m-name { font-size: 12px; font-weight: 600; line-height: 1.2; }
+  .m-sub { font-size: 10px; color: var(--c-muted); }
+  .m-dot {
+    width: 7px; height: 7px; border-radius: 50%; margin-left: auto; flex: none;
+  }
+  .m-dot.ok { background: var(--c-green); }
+  .m-dot.warn { background: var(--c-amber); }
+  .m-dot.muted { background: var(--c-muted); }
+  .master-foot {
+    padding: 7px 9px;
+    border-top: 1px solid var(--c-border);
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 10.5px;
+    color: var(--c-muted);
+  }
+
+  /* Detail Inspector */
+  .detail { padding: 14px 16px; display: flex; flex-direction: column; gap: 11px; }
+  .detail-hero {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 12px;
+    background: var(--c-elev);
+    border: 1px solid var(--c-border);
+    border-radius: 10px;
+  }
+  .hero-info { flex: 1; min-width: 0; }
+  .hero-name { font-size: 13.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; }
+  .hero-meta { font-size: 10.5px; color: var(--c-muted); margin-top: 2px; }
+
+  .chip {
+    display: inline-flex; align-items: center; justify-content: center;
+    width: 24px; height: 24px; border-radius: 6px;
+    font-size: 10.5px; font-weight: 700; flex: none;
+  }
+  .chip-claude { background: var(--cl-bg); color: var(--cl-fg); }
+  .chip-codex { background: var(--cx-bg); color: var(--cx-fg); }
+  .chip-gemini { background: var(--gm-bg); color: var(--gm-fg); }
+  .chip-grok { background: var(--gk-bg); color: var(--gk-fg); }
+
+  .form-2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .f { display: flex; flex-direction: column; gap: 3px; }
+  .f.full { grid-column: 1 / -1; }
+  .f label { font-size: 10.5px; font-weight: 600; color: var(--c-muted); }
+  .f input, .f select {
+    background: var(--c-side); color: var(--c-fg);
+    border: 1px solid var(--c-border-s); border-radius: 7px;
+    padding: 5px 8px; font-family: inherit; font-size: 11.5px;
+  }
+  .row-inline { display: flex; gap: 6px; align-items: center; }
+  .row-inline input { flex: 1; min-width: 0; }
+
+  .check-line {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 7px 10px; border-radius: 8px;
+    background: var(--c-elev); border: 1px solid var(--c-border);
+    font-size: 11.5px;
+  }
+
+  .btn {
+    border: 1px solid var(--c-border-s); background: var(--c-elev); color: var(--c-fg);
+    font-family: inherit; font-size: 11px; font-weight: 600;
+    padding: 5px 9px; border-radius: 7px; cursor: pointer;
+  }
+  .btn:hover { background: var(--c-hover); }
+  .btn-primary { background: var(--c-amber); border-color: var(--c-amber); color: var(--c-on-amber); }
+  .btn-danger { color: var(--c-red); border-color: color-mix(in srgb, var(--c-red) 45%, transparent); background: transparent; }
+
+  .switch {
+    position: relative; width: 32px; height: 18px; border-radius: 99px;
+    background: var(--c-track); border: 1px solid var(--c-border-s);
+    cursor: pointer; padding: 0; flex: none;
+  }
+  .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px;
+    width: 12px; height: 12px; border-radius: 50%; background: var(--c-fg);
+    transition: transform 0.15s;
+  }
+  .switch.on { background: var(--c-amber); border-color: var(--c-amber); }
+  .switch.on::after { transform: translateX(14px); background: var(--c-on-amber); }
+
+  .detail-foot {
+    margin-top: auto;
+    padding-top: 9px;
+    border-top: 1px solid var(--c-border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .status-line { font-size: 10.5px; color: var(--c-green); font-weight: 600; min-height: 16px; }
+</style>
+</head>
+<body>
+<div class="wrap" id="wrapC" data-theme="dark">
+  <!-- SURFACE 1: Quick Display Popover -->
+  <div class="layer-label">① 일상 전환 · 레일 하단 빠른 표시 팝오버 (1클릭 즉시 반영)</div>
+  <div class="quick-bar">
+    <div class="qb-top">
+      <div class="qb-title">빠른 표시 전환 <span class="qb-pill" id="qbSummary">표준 · 잔여율 · 상단 · 다크</span></div>
+      <span style="font-size:11px;color:var(--c-muted)">별도 창 없이 1클릭 변경 · 유령/핀과 동일한 속도</span>
+    </div>
+    <div class="qb-controls">
+      <div class="qb-cell">
+        <div class="qb-cell-lbl">레일 형태</div>
+        <div class="mini-seg" data-q="form">
+          <button class="active" data-v="표준" type="button">표준</button>
+          <button data-v="슬림" type="button">슬림</button>
+          <button data-v="세로" type="button">세로</button>
+        </div>
+      </div>
+      <div class="qb-cell">
+        <div class="qb-cell-lbl">수치 기준</div>
+        <div class="mini-seg" data-q="metric">
+          <button class="active" data-v="잔여율" type="button">남음%</button>
+          <button data-v="사용률" type="button">사용%</button>
+        </div>
+      </div>
+      <div class="qb-cell">
+        <div class="qb-cell-lbl">도킹 위치</div>
+        <div class="mini-seg" data-q="dock">
+          <button class="active" data-v="상단" type="button">상</button>
+          <button data-v="하단" type="button">하</button>
+          <button data-v="좌측" type="button">좌</button>
+          <button data-v="우측" type="button">우</button>
+        </div>
+      </div>
+      <div class="qb-cell">
+        <div class="qb-cell-lbl">테마</div>
+        <div class="mini-seg" data-q="theme">
+          <button data-v="시스템" type="button">자동</button>
+          <button class="active" data-v="다크" type="button">다크</button>
+          <button data-v="라이트" type="button">라이트</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SURFACE 2: Master-Detail Account Studio -->
+  <div class="layer-label">② 계정 관리 · 마스터-디테일 스튜디오 창 (다중 계정 비교 · 추가 · 삭제)</div>
+  <div class="studio">
+    <div class="studio-head">
+      <span>burndeck 계정 스튜디오</span>
+      <span style="font-size:11px;font-weight:500;color:var(--c-muted)">계정 선택 시 우측 편집기 즉시 전환 · config.toml 주석 보존</span>
+    </div>
+    <div class="studio-grid">
+      <!-- Master -->
+      <div class="master">
+        <div class="master-actions">
+          <button class="btn btn-primary" style="flex:1" id="addC" type="button">+ 추가</button>
+          <button class="btn" id="scanC" type="button">로그인 스캔</button>
+        </div>
+        <div class="master-list" id="listC"></div>
+        <div class="master-foot">
+          <span>순서 조정</span>
+          <div style="display:flex;gap:4px">
+            <button class="btn" style="padding:2px 7px" id="upC" type="button">↑</button>
+            <button class="btn" style="padding:2px 7px" id="dnC" type="button">↓</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Detail -->
+      <div class="detail">
+        <div class="detail-hero">
+          <div id="heroRingC"></div>
+          <div class="hero-info">
+            <div class="hero-name">
+              <span id="dTitle">Claude B</span>
+              <span class="qb-pill" id="dProvPill">Claude</span>
+            </div>
+            <div class="hero-meta" id="dDiag">로그인 확인됨 (Max 5x) · 상태줄 미연결</div>
+          </div>
+          <button class="switch on" id="dEnabled" type="button" title="레일 표시 여부"></button>
+        </div>
+
+        <div class="form-2">
+          <div class="f">
+            <label>공급자</label>
+            <select id="dProv">
+              <option value="claude">Claude</option>
+              <option value="codex">Codex</option>
+              <option value="gemini">Gemini (Antigravity)</option>
+              <option value="grok">Grok</option>
+            </select>
+          </div>
+          <div class="f">
+            <label>표시 이름 · 링 이니셜</label>
+            <div class="row-inline">
+              <input id="dLabel" value="Claude B">
+              <input id="dInit" value="B" maxlength="2" style="flex:0 0 48px;width:48px;text-align:center">
+            </div>
+          </div>
+          <div class="f">
+            <label>계정 ID (파일 키)</label>
+            <input id="dId" value="claude-b">
+          </div>
+          <div class="f">
+            <label>수집 경로 (source)</label>
+            <select id="dSource">
+              <option value="official">official (공식만)</option>
+              <option value="official-then-unofficial">official-then-unofficial</option>
+              <option value="unofficial">unofficial (비공식만)</option>
+            </select>
+          </div>
+          <div class="f full">
+            <label>프로필 폴더 (config_dir)</label>
+            <div class="row-inline">
+              <input id="dDir" value="~/.claude-b">
+              <button class="btn" type="button" onclick="sayC('폴더 선택 대화상자를 엽니다')">찾기</button>
+              <button class="btn" id="dHookBtn" type="button" onclick="sayC('Claude 상태줄을 백업 후 연결했습니다')">상태줄 연결</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="check-line">
+          <span><strong>자동 최신 조회</strong> (active_refresh) · 쉬는 계정도 CLI로 조회</span>
+          <button class="switch on" id="dActive" type="button"></button>
+        </div>
+
+        <div class="detail-foot">
+          <button class="btn btn-danger" id="delC" type="button">이 계정 삭제</button>
+          <span class="status-line" id="msgC"></span>
+          <button class="btn btn-primary" id="saveC" type="button">변경 저장</button>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const quick = { form: '표준', metric: '잔여율', dock: '상단', theme: '다크' };
+const accC = [
+  { id: 'claude-a', provider: 'claude', label: 'Claude A', initial: 'A', dir: '~/.claude', source: 'official', active: true, enabled: true, dot: 'ok', diag: '로그인 확인됨 (Max 20x) · 상태줄 연결됨' },
+  { id: 'claude-b', provider: 'claude', label: 'Claude B', initial: 'B', dir: '~/.claude-b', source: 'official', active: true, enabled: true, dot: 'warn', diag: '로그인 확인됨 (Max 5x) · 상태줄 미연결' },
+  { id: 'codex', provider: 'codex', label: 'Codex', initial: 'Cx', dir: '~/.codex', source: 'official', active: false, enabled: true, dot: 'ok', diag: 'ChatGPT 로그인 정상 · app-server' },
+  { id: 'gemini', provider: 'gemini', label: 'Gemini 개인', initial: '개', dir: '', source: 'official', active: false, enabled: true, dot: 'ok', diag: 'agy CLI 확인 · 기본 30분 간격' },
+  { id: 'gemini-ent', provider: 'gemini', label: 'Gemini 엔터', initial: '엔', dir: '', source: 'official', active: false, enabled: true, dot: 'muted', diag: '수동 계정 · 회사 PC 전용' },
+  { id: 'grok', provider: 'grok', label: 'Grok', initial: 'Gk', dir: '~/.grok', source: 'official', active: false, enabled: true, dot: 'ok', diag: 'OIDC 로그인 정상' }
+];
+let selC = 1;
+
+const pColor = {
+  claude: ['var(--cl-bg)', 'var(--cl-fg)', 'Claude'],
+  codex: ['var(--cx-bg)', 'var(--cx-fg)', 'Codex'],
+  gemini: ['var(--gm-bg)', 'var(--gm-fg)', 'Gemini'],
+  grok: ['var(--gk-bg)', 'var(--gk-fg)', 'Grok']
+};
+
+function sayC(t) {
+  const el = document.getElementById('msgC');
+  el.textContent = t;
+  clearTimeout(sayC._t);
+  sayC._t = setTimeout(() => { el.textContent = ''; }, 2400);
+}
+
+function arcPathC(cx, cy, r, fracStart, fracEnd) {
+  const a0 = (fracStart * 360 - 90) * Math.PI / 180;
+  const a1 = (fracEnd * 360 - 90) * Math.PI / 180;
+  const x0 = cx + r * Math.cos(a0), y0 = cy + r * Math.sin(a0);
+  const x1 = cx + r * Math.cos(a1), y1 = cy + r * Math.sin(a1);
+  const large = (fracEnd - fracStart) > 0.5 ? 1 : 0;
+  return `M ${x0.toFixed(2)} ${y0.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x1.toFixed(2)} ${y1.toFixed(2)}`;
+}
+
+function drawHeroRing(provider, initial) {
+  const [bg, fg] = pColor[provider];
+  const gapPath = arcPathC(20, 20, 15, 0.40, 0.815);
+  return `<svg width="44" height="44" viewBox="0 0 40 40">
+    <circle cx="20" cy="20" r="15" fill="none" stroke="var(--c-track)" stroke-width="4"/>
+    <circle cx="20" cy="20" r="15" fill="none" stroke="var(--c-fg)" stroke-width="4" stroke-dasharray="36 94.25" transform="rotate(-90 20 20)"/>
+    <path d="${gapPath}" fill="none" stroke="var(--c-amber)" stroke-width="4" stroke-dasharray="3.2 2"/>
+    <line x1="20" y1="1.5" x2="20" y2="9.5" stroke="var(--c-elev)" stroke-width="3.6" transform="rotate(302 20 20)"/>
+    <line x1="20" y1="2" x2="20" y2="9" stroke="var(--c-fg)" stroke-width="2" transform="rotate(302 20 20)"/>
+    <circle cx="20" cy="20" r="9.4" fill="${bg}"/>
+    <text x="20" y="23.5" text-anchor="middle" font-size="${initial.length > 1 ? 8.5 : 10}" font-weight="700" fill="${fg}">${initial || '?'}</text>
+  </svg>`;
+}
+
+function renderMaster() {
+  const list = document.getElementById('listC');
+  list.innerHTML = '';
+  accC.forEach((a, i) => {
+    const div = document.createElement('div');
+    div.className = 'm-item' + (i === selC ? ' active' : '') + (a.enabled ? '' : ' off');
+    div.innerHTML = `
+      <span class="chip chip-${a.provider}">${a.initial}</span>
+      <div style="min-width:0">
+        <div class="m-name">${a.label}</div>
+        <div class="m-sub">${a.id}</div>
+      </div>
+      <span class="m-dot ${a.dot}"></span>`;
+    div.addEventListener('click', () => { selC = i; renderMaster(); renderDetail(); });
+    list.appendChild(div);
+  });
+}
+
+function renderDetail() {
+  const a = accC[selC];
+  if (!a) return;
+  document.getElementById('heroRingC').innerHTML = drawHeroRing(a.provider, a.initial);
+  document.getElementById('dTitle').textContent = a.label;
+  document.getElementById('dProvPill').textContent = pColor[a.provider][2];
+  document.getElementById('dDiag').textContent = a.diag;
+  document.getElementById('dEnabled').classList.toggle('on', a.enabled);
+  document.getElementById('dProv').value = a.provider;
+  document.getElementById('dLabel').value = a.label;
+  document.getElementById('dInit').value = a.initial;
+  document.getElementById('dId').value = a.id;
+  document.getElementById('dSource').value = a.source;
+  document.getElementById('dDir').value = a.dir;
+  document.getElementById('dDir').disabled = a.provider === 'gemini';
+  document.getElementById('dHookBtn').style.display = a.provider === 'claude' ? '' : 'none';
+  document.getElementById('dActive').classList.toggle('on', a.active);
+}
+
+// Quick display popover
+document.querySelectorAll('[data-q]').forEach(seg => {
+  seg.querySelectorAll('button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      seg.querySelectorAll('button').forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      quick[seg.dataset.q] = btn.dataset.v;
+      document.getElementById('qbSummary').textContent = `${quick.form} · ${quick.metric} · ${quick.dock} · ${quick.theme}`;
+      if (seg.dataset.q === 'theme') {
+        const w = document.getElementById('wrapC');
+        if (btn.dataset.v === '시스템') w.removeAttribute('data-theme');
+        else w.setAttribute('data-theme', btn.dataset.v === '다크' ? 'dark' : 'light');
+      }
+    });
+  });
+});
+
+// Live preview while typing
+document.getElementById('dInit').addEventListener('input', e => {
+  document.getElementById('heroRingC').innerHTML = drawHeroRing(document.getElementById('dProv').value, e.target.value);
+});
+document.getElementById('dProv').addEventListener('change', e => {
+  const p = e.target.value;
+  document.getElementById('heroRingC').innerHTML = drawHeroRing(p, document.getElementById('dInit').value);
+  document.getElementById('dProvPill').textContent = pColor[p][2];
+  document.getElementById('dDir').disabled = p === 'gemini';
+  document.getElementById('dHookBtn').style.display = p === 'claude' ? '' : 'none';
+});
+document.getElementById('dEnabled').addEventListener('click', function() {
+  this.classList.toggle('on');
+  accC[selC].enabled = this.classList.contains('on');
+  renderMaster();
+  sayC(accC[selC].enabled ? '레일에 표시합니다' : '레일에서 숨깁니다');
+});
+document.getElementById('dActive').addEventListener('click', function() { this.classList.toggle('on'); });
+
+document.getElementById('saveC').addEventListener('click', () => {
+  const a = accC[selC];
+  a.provider = document.getElementById('dProv').value;
+  a.label = document.getElementById('dLabel').value.trim() || a.label;
+  a.initial = document.getElementById('dInit').value.trim() || a.initial;
+  a.id = document.getElementById('dId').value.trim() || a.id;
+  a.source = document.getElementById('dSource').value;
+  a.dir = document.getElementById('dDir').value.trim();
+  a.active = document.getElementById('dActive').classList.contains('on');
+  renderMaster();
+  renderDetail();
+  sayC('저장 및 워커 즉시 반영됨');
+});
+
+document.getElementById('addC').addEventListener('click', () => {
+  const n = accC.length + 1;
+  accC.push({ id: 'claude-' + n, provider: 'claude', label: '새 계정 ' + n, initial: 'N', dir: '~/.claude-c', source: 'official', active: true, enabled: true, dot: 'warn', diag: '새 계정 · 저장 후 첫 조회 시작' });
+  selC = accC.length - 1;
+  renderMaster();
+  renderDetail();
+  sayC('새 계정을 추가했습니다');
+});
+
+document.getElementById('scanC').addEventListener('click', () => {
+  if (!accC.some(x => x.id === 'claude-c')) {
+    accC.splice(2, 0, { id: 'claude-c', provider: 'claude', label: 'Claude C', initial: 'C', dir: '~/.claude-c', source: 'official', active: true, enabled: true, dot: 'ok', diag: '자동 감지됨 · Pro 로그인 확인' });
+    selC = 2;
+    renderMaster();
+    renderDetail();
+    sayC('~/.claude-c 로그인을 감지해 추가했습니다');
+  } else {
+    sayC('새로운 로그인이 없습니다');
+  }
+});
+
+document.getElementById('delC').addEventListener('click', () => {
+  if (accC.length <= 1) { sayC('마지막 계정은 예시로 유지됩니다'); return; }
+  const rem = accC.splice(selC, 1)[0];
+  selC = Math.max(0, selC - 1);
+  renderMaster();
+  renderDetail();
+  sayC(`"${rem.label}" 삭제됨 (CLI 로그인 유지)`);
+});
+
+document.getElementById('upC').addEventListener('click', () => {
+  if (selC <= 0) return;
+  [accC[selC - 1], accC[selC]] = [accC[selC], accC[selC - 1]];
+  selC--;
+  renderMaster();
+  sayC('레일 순서가 변경되었습니다');
+});
+document.getElementById('dnC').addEventListener('click', () => {
+  if (selC >= accC.length - 1) return;
+  [accC[selC + 1], accC[selC]] = [accC[selC], accC[selC + 1]];
+  selC++;
+  renderMaster();
+  sayC('레일 순서가 변경되었습니다');
+});
+
+renderMaster();
+renderDetail();
+</script>
+</body>
+</html>

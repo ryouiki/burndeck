@@ -858,6 +858,7 @@ fn ui_state_lives_outside_the_config_file() {
     assert_eq!(c.rail.overlaid(&UiState::default()), c.rail);
 
     let ui = UiState {
+        density: None,
         dock: Some(Dock::Free),
         position: Some(Position { x: 696, y: 8 }),
         ghost: Some(true),

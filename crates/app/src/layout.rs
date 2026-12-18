@@ -11,7 +11,48 @@
 //! ([`hover_card`], its own popup) and the expanded panel ([`panel`], the
 //! rail as header plus the burn order and the per-account table).
 
-use burndeck_core::Board;
+use burndeck_core::{Board, Dock, MetricDisplay, Rail, RailCaption, RailDensity};
+
+/// Effective display settings shared by screen layout and offscreen rendering.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DisplayPrefs {
+    pub density: RailDensity,
+    pub caption: RailCaption,
+    pub metric: MetricDisplay,
+    pub idle_opacity: u8,
+    pub show_rank_badges: bool,
+    /// The edge occupied by a vertical strip, otherwise None.
+    pub side: Option<Dock>,
+}
+
+impl From<&Rail> for DisplayPrefs {
+    fn from(rail: &Rail) -> Self {
+        Self {
+            density: rail.density,
+            caption: rail.caption,
+            metric: rail.metric,
+            idle_opacity: rail.idle_opacity,
+            show_rank_badges: rail.show_rank_badges,
+            side: (rail.vertical_on_side && matches!(rail.dock, Dock::Left | Dock::Right))
+                .then_some(rail.dock),
+        }
+    }
+}
+
+impl Default for DisplayPrefs {
+    fn default() -> Self {
+        Self::from(&Rail::default())
+    }
+}
+
+impl DisplayPrefs {
+    pub fn idle_alpha(self) -> f32 {
+        self.idle_opacity as f32 / 100.0
+    }
+    pub fn captions(self) -> bool {
+        self.density == RailDensity::Standard && self.caption != RailCaption::Hidden
+    }
+}
 
 use crate::geom::{IRect, Rect, Size};
 
@@ -72,7 +113,7 @@ pub const GROUP_GAP: f32 = 12.0;
 pub const BADGE: f32 = 13.0;
 
 pub const HOVER_W: f32 = 362.0;
-pub const HOVER_H: f32 = 208.0;
+pub const HOVER_H: f32 = 172.0;
 /// Gap between the rail and its hover card.
 pub const HOVER_GAP: f32 = 6.0;
 
@@ -205,6 +246,7 @@ pub struct CellLayout {
 /// The collapsed rail.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RailLayout {
+    pub side: Option<Dock>,
     pub scale: f32,
     /// Size of the surface, shadow margin included.
     pub size: Size,
@@ -232,37 +274,73 @@ pub fn rail(board: &Board, scale: f32) -> RailLayout {
 }
 
 pub fn rail_in(board: &Board, scale: f32, limits: Limits, first: usize) -> RailLayout {
-    let (px, limits) = limits.fit(scale);
+    rail_with(board, scale, limits, first, DisplayPrefs::default())
+}
+
+pub fn rail_with(
+    board: &Board,
+    scale: f32,
+    limits: Limits,
+    first: usize,
+    prefs: DisplayPrefs,
+) -> RailLayout {
+    let compact = prefs.density != RailDensity::Standard;
+    let vertical = prefs.side.is_some();
+    let (mut px, limits) = limits.fit(scale);
+    // Leave room for the full table beside a side-docked strip.
+    if vertical {
+        px.0 =
+            px.0.min((limits.width - 2.0) / (PANEL_MIN_W + CAPSULE_W + 2.0 * RAIL_PAD))
+                .max(0.1);
+    }
     let origin_x = px.r(SHADOW_MARGIN_X);
     let origin_y = px.r(SHADOW_MARGIN_TOP);
-    let height = px.r(RAIL_H);
+    let height = px.r(if compact { 40.0 } else { RAIL_H });
+    let cap_h = px.r(if compact { 32.0 } else { CAPSULE_H });
 
     let capsule = Rect::new(
         origin_x + px.r(RAIL_PAD),
-        origin_y + ((height - px.r(CAPSULE_H)) / 2.0).round(),
-        px.r(CAPSULE_W),
-        px.r(CAPSULE_H),
+        origin_y
+            + if compact {
+                px.r(6.)
+            } else {
+                ((height - cap_h) / 2.0).round()
+            },
+        px.r(if compact { 136.0 } else { CAPSULE_W }),
+        cap_h,
     );
-    let chip = px.r(22.0);
+    // Reserve a full line even when the legend expands over the title
+    // during refresh or when the wheel exposes overflow accounts.
+    let capsule_legend = Rect::new(
+        capsule.x + px.r(11.0),
+        capsule.y - px.r(6.0),
+        capsule.w - 2.0 * px.r(11.0),
+        px.r(if compact { 11.0 } else { 12.0 }),
+    );
+    let content_top = capsule_legend.bottom() + px.r(1.);
+    let chip = px.r(if compact { 20. } else { 22. });
     let capsule_chip = Rect::new(
         capsule.x + px.r(9.0),
-        capsule.y + ((capsule.h - chip) / 2.0).round(),
+        (capsule.y + ((capsule.h - chip) / 2.0).round()).max(content_top),
         chip,
         chip,
     );
     let text_x = capsule_chip.right() + px.r(7.0);
     let text_w = capsule.right() - px.r(9.0) - text_x;
-    let capsule_title = Rect::new(text_x, capsule.y + px.r(5.0), text_w, px.r(17.0));
-    let capsule_sub = Rect::new(text_x, capsule_title.bottom(), text_w, px.r(13.0));
-    let capsule_legend = Rect::new(
-        capsule.x + px.r(11.0),
-        capsule.y - px.r(6.0),
-        px.r(27.0),
-        px.r(12.0),
+    let capsule_title = Rect::new(
+        text_x,
+        content_top,
+        text_w,
+        px.r(if compact { 13.0 } else { 17.0 }),
     );
-
-    let cell_w = px.r(CELL_W);
-    let ring = px.r(RING_BOX);
+    let capsule_sub = Rect::new(
+        text_x,
+        capsule_title.bottom(),
+        text_w,
+        px.r(if compact { 11.0 } else { 13.0 }),
+    );
+    let cell_w = px.r(if compact { 38.0 } else { CELL_W });
+    let ring = px.r(if compact { 28.0 } else { RING_BOX });
     let unit = ring / RING_BOX;
     let badge = BADGE * unit;
     let pad = px.r(RAIL_PAD);
@@ -276,13 +354,32 @@ pub fn rail_in(board: &Board, scale: f32, limits: Limits, first: usize) -> RailL
     let mut cells = Vec::new();
     let mut separators = Vec::new();
     let first = first.min(board.accounts.len().saturating_sub(1));
+    let capsule_only = prefs.density == RailDensity::Capsule;
     for (index, account) in board.accounts.iter().enumerate().skip(first) {
+        if capsule_only {
+            break;
+        }
         let gap = if index != first && board.accounts[index - 1].provider != account.provider {
             px.r(GROUP_GAP)
         } else {
             0.0
         };
-        if x + gap + cell_w + pad > origin_x + limits.width {
+        if vertical {
+            if y + 2.0 * height + gap > origin_y + limits.height {
+                break;
+            }
+            x = origin_x + pad;
+            y += height;
+            if gap > 0.0 {
+                separators.push(Rect::new(
+                    x,
+                    y + ((gap - px.line()) / 2.0).floor(),
+                    capsule.w,
+                    px.line(),
+                ));
+                y += gap;
+            }
+        } else if x + gap + cell_w + pad > origin_x + limits.width {
             if y + height >= origin_y + max_rows * height {
                 break;
             }
@@ -298,14 +395,28 @@ pub fn rail_in(board: &Board, scale: f32, limits: Limits, first: usize) -> RailL
             ));
             x += gap;
         }
-        let ring_rect = Rect::new(x + px.r(2.0), y + px.r(2.0), ring, ring);
+        let ring_y = if prefs.captions() {
+            px.r(2.0)
+        } else {
+            ((height - ring) / 2.0).round()
+        };
+        let ring_rect = Rect::new(x + px.r(2.0), y + ring_y, ring, ring);
         cells.push(CellLayout {
             index,
-            cell: Rect::new(x, y, cell_w, height),
+            cell: Rect::new(x, y, if vertical { capsule.w } else { cell_w }, height),
             ring: ring_rect,
-            caption: Rect::new(x, y + px.r(42.0), cell_w, px.r(13.0)),
+            caption: if prefs.captions() {
+                Rect::new(x, y + px.r(42.0), cell_w, px.r(13.0))
+            } else {
+                Rect::default()
+            },
             // The entire halo clears the outer tip of the time tick.
-            badge: Rect::new(x + cell_w - badge, y + unit, badge, badge),
+            badge: Rect::new(
+                x + cell_w - badge,
+                y + unit + if compact { px.r(3.0) } else { 0.0 },
+                badge,
+                badge,
+            ),
         });
         x += cell_w;
         right = right.max(x);
@@ -317,6 +428,7 @@ pub fn rail_in(board: &Board, scale: f32, limits: Limits, first: usize) -> RailL
         y + height - origin_y,
     );
     RailLayout {
+        side: prefs.side,
         scale: px.0,
         size: surface_size(&body, px),
         body,
@@ -326,7 +438,11 @@ pub fn rail_in(board: &Board, scale: f32, limits: Limits, first: usize) -> RailL
         capsule_chip,
         capsule_title,
         capsule_sub,
-        overflow: board.accounts.len() - cells.len(),
+        overflow: if capsule_only {
+            0
+        } else {
+            board.accounts.len() - cells.len()
+        },
         cells,
         separators,
     }
@@ -435,7 +551,7 @@ pub fn hover_in(scale: f32, extras: usize, limits: Limits, scroll: usize) -> Hov
         body,
         radius: px.r(CARD_RADIUS),
         chip: at(12.0, 10.0, 22.0, 22.0),
-        header: at(41.0, 10.0, 309.0, 22.0),
+        header: at(41.0, 10.0, 277.0, 22.0),
         details: at(12.0, 33.0, 338.0, 17.0),
         pool: at(12.0, 51.0, 338.0, 16.0),
         long_label: at(12.0, 69.0, 116.0, 16.0),
@@ -456,7 +572,7 @@ pub fn hover_in(scale: f32, extras: usize, limits: Limits, scroll: usize) -> Hov
             .collect(),
         max_scroll,
         message: at(12.0, 143.0, 338.0, 18.0).offset(0.0, extra_height),
-        refresh_button: at(12.0, 168.0, 338.0, 28.0).offset(0.0, extra_height),
+        refresh_button: at(HOVER_W - 36.0, 9.0, 24.0, 24.0),
     }
 }
 
@@ -466,7 +582,6 @@ impl HoverLayout {
         self.body.h -= h;
         self.size.h -= h as u32;
         self.message.y -= h;
-        self.refresh_button.y -= h;
         for (_, r) in &mut self.extras {
             r.y -= h;
         }
@@ -496,6 +611,18 @@ pub fn hover_offset(
 ) -> Option<(i32, i32)> {
     let cell = rail.cell(index)?;
     let gap = (HOVER_GAP * rail.scale).round();
+    if let Some(side) = rail.side {
+        let x = if side == Dock::Left {
+            rail.body.right() + gap
+        } else {
+            rail.body.x - gap - card.body.w
+        };
+        let y = cell.ring.cy() - card.body.h / 2.0;
+        return Some((
+            (x - card.body.x).round() as i32,
+            (y - card.body.y).round() as i32,
+        ));
+    }
     let mut body_x = (cell.ring.cx() - card.body.w / 2.0).round();
     if rail.body.w >= card.body.w {
         body_x = body_x.clamp(rail.body.x, rail.body.right() - card.body.w);
@@ -637,14 +764,31 @@ pub fn panel(board: &Board, scale: f32) -> PanelLayout {
 pub fn panel_in(board: &Board, mut rail: RailLayout, limits: Limits, scroll: usize) -> PanelLayout {
     let px = Px(rail.scale);
     let (_, limits) = limits.fit(rail.scale);
+    let side_width = if rail.side.is_some() {
+        rail.body.w
+    } else {
+        0.0
+    };
     let width = rail.body.w.max(px.r(PANEL_MIN_W));
-    let left = rail.body.x + px.r(PANEL_PAD);
-    let right = rail.body.x + width - px.r(PANEL_PAD);
+    let content_x = rail.body.x
+        + if rail.side == Some(Dock::Left) {
+            side_width
+        } else {
+            0.0
+        };
+    let left = content_x + px.r(PANEL_PAD);
+    let right = content_x + width - px.r(PANEL_PAD);
     let content_w = right - left;
     let mut dividers = Vec::new();
 
-    let mut y = rail.body.bottom();
-    dividers.push(Rect::new(rail.body.x, y, width, px.line()));
+    let mut y = if rail.side.is_some() {
+        rail.body.y
+    } else {
+        rail.body.bottom()
+    };
+    if rail.side.is_none() {
+        dividers.push(Rect::new(rail.body.x, y, width, px.line()));
+    }
 
     let queue_heading = Rect::new(left, y + px.r(8.0), content_w, px.r(18.0));
     y = queue_heading.bottom();
@@ -814,7 +958,28 @@ pub fn panel_in(board: &Board, mut rail: RailLayout, limits: Limits, scroll: usi
     let footer_text = Rect::new(left, y, buttons_x - px.r(8.0) - left, footer_h);
     y += footer_h;
 
-    let body = Rect::new(rail.body.x, rail.body.y, width, y - rail.body.y);
+    let body = Rect::new(
+        rail.body.x,
+        rail.body.y,
+        width + side_width,
+        (y - rail.body.y).max(rail.body.h),
+    );
+    if let Some(side) = rail.side {
+        if side == Dock::Right {
+            rail.translate(width, 0.0);
+        }
+        let x = if side == Dock::Right {
+            rail.body.x
+        } else {
+            rail.body.right()
+        };
+        dividers.push(Rect::new(
+            x,
+            body.y + px.r(12.0),
+            px.line(),
+            body.h - 2.0 * px.r(12.0),
+        ));
+    }
     rail.size = surface_size(&rail.body, px);
     PanelLayout {
         scale: px.0,
@@ -841,6 +1006,9 @@ impl PanelLayout {
     /// Called once before drawing and hit testing. The strip keeps the
     /// collapsed anchor even when the wider panel extends to the left.
     pub fn position_header(&mut self, dx: f32, above: bool) {
+        if self.rail.side.is_some() {
+            return;
+        }
         if !above {
             self.rail.translate(dx, 0.0);
             return;
@@ -901,12 +1069,19 @@ impl PanelLayout {
         }
     }
 
-    /// What is under the surface pixel (`x`, `y`).
+    pub fn on_strip(&self, x: f32, y: f32) -> bool {
+        if self.rail.side.is_some() {
+            self.rail.body.contains(x, y)
+        } else {
+            y >= self.rail.body.y && y < self.rail.body.bottom()
+        }
+    }
+
     pub fn hit(&self, x: f32, y: f32) -> Hit {
         if !in_rounded(&self.body, self.radius, x, y) {
             return Hit::None;
         }
-        if y >= self.rail.body.y && y < self.rail.body.bottom() {
+        if self.on_strip(x, y) {
             return match self.rail.hit(x, y) {
                 // The header's own rounded corners do not apply here.
                 Hit::None => Hit::Body,
@@ -973,6 +1148,116 @@ mod tests {
         rects.extend(l.cells.iter().map(|c| ("cell", c.cell)));
         rects.extend(l.separators.iter().map(|s| ("separator", *s)));
         rects
+    }
+
+    #[test]
+    fn slim_full_width_legend_clears_both_content_rows() {
+        let board = demo::board(Variant::Ten);
+        for density in [RailDensity::Slim, RailDensity::Capsule] {
+            for scale in SCALES {
+                let l = rail_with(
+                    &board,
+                    scale,
+                    Limits::SURFACE,
+                    0,
+                    DisplayPrefs {
+                        density,
+                        ..Default::default()
+                    },
+                );
+                assert!(l.body.contains_rect(&l.capsule_legend));
+                for rect in [l.capsule_chip, l.capsule_title, l.capsule_sub] {
+                    assert!(l.capsule_legend.bottom() < rect.y);
+                    assert!(l.capsule.contains_rect(&rect));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn compact_modes_hide_captions_and_capsule_still_opens_full_table() {
+        let b = demo::board(Variant::Mockup);
+        let prefs = DisplayPrefs {
+            density: RailDensity::Slim,
+            ..Default::default()
+        };
+        let slim = rail_with(&b, 1.0, Limits::SURFACE, 0, prefs);
+        assert_eq!(slim.body.h, 40.0);
+        assert!(slim
+            .cells
+            .iter()
+            .all(|c| c.ring.w == 28.0 && c.caption.is_empty()));
+        assert_eq!(slim.cells.len(), b.accounts.len());
+        let capsule = rail_with(
+            &b,
+            1.0,
+            Limits::SURFACE,
+            0,
+            DisplayPrefs {
+                density: RailDensity::Capsule,
+                ..prefs
+            },
+        );
+        assert!(capsule.cells.is_empty() && capsule.separators.is_empty());
+        assert_eq!(capsule.overflow, 0);
+        assert_eq!(
+            capsule.hit(capsule.capsule.cx(), capsule.capsule.cy()),
+            Hit::Capsule
+        );
+        let panel = panel_in(&b, capsule, Limits::SURFACE, 0);
+        assert!(panel.table_rows.len() >= b.accounts.len());
+        assert!(panel.body.w >= PANEL_MIN_W);
+    }
+
+    #[test]
+    fn side_docks_place_cards_and_panel_inward_at_every_scale() {
+        let board = demo::board(Variant::Ten);
+        for dock in [Dock::Left, Dock::Right] {
+            let mut rail = Rail {
+                dock,
+                ..Default::default()
+            };
+            for density in RailDensity::ALL {
+                rail.density = density;
+                for scale in SCALES {
+                    let limits = Limits {
+                        width: 880.0,
+                        height: 700.0,
+                    };
+                    let l = rail_with(&board, scale, limits, 0, DisplayPrefs::from(&rail));
+                    assert_eq!(l.side, Some(dock));
+                    assert!(l
+                        .cells
+                        .windows(2)
+                        .all(|pair| pair[0].cell.bottom() <= pair[1].cell.y));
+                    if density != RailDensity::Capsule {
+                        assert!(!l.separators.is_empty());
+                        assert!(l.separators.iter().all(|r| r.w > r.h));
+                        let card = hover_card(l.scale);
+                        let (dx, _) = hover_offset(&l, &card, 0, false).unwrap();
+                        if dock == Dock::Left {
+                            assert!(dx as f32 + card.body.x > l.body.right());
+                        } else {
+                            assert!(dx as f32 + card.body.right() < l.body.x);
+                        }
+                    }
+                    let panel = panel_in(&board, l, limits, 0);
+                    assert!(panel.body.w <= limits.width && panel.body.h <= limits.height);
+                    assert!(panel.body.contains_rect(&panel.rail.body));
+                    let r = panel.table_rows[0].row;
+                    assert!(!r.intersects(&panel.rail.body));
+                    assert_eq!(panel.hit(r.cx(), r.cy()), Hit::PanelRow(0));
+                    assert_eq!(panel.rail.body.x < r.x, dock == Dock::Left);
+                    let button = panel.footer_buttons[3];
+                    assert_eq!(
+                        panel.hit(button.cx(), button.cy()),
+                        Hit::FooterButton(FooterButton::Settings)
+                    );
+                }
+            }
+            rail.vertical_on_side = false;
+            assert_eq!(DisplayPrefs::from(&rail).side, None);
+        }
     }
 
     #[test]
@@ -1109,11 +1394,18 @@ mod tests {
     #[test]
     fn hover_card_fits_labeled_bars_and_plan() {
         let l = hover_card(1.0);
-        assert_eq!((l.body.w, l.body.h), (362.0, 208.0));
-        assert_eq!(l.size, Size { w: 410, h: 256 });
+        assert_eq!((l.body.w, l.body.h), (362.0, 172.0));
+        assert_eq!(l.size, Size { w: 410, h: 220 });
         assert_eq!(l.radius, 12.0);
         for scale in SCALES {
             let l = hover_card(scale);
+            let mut shortless = l.clone();
+            shortless.omit_short();
+            assert_eq!(shortless.refresh_button, l.refresh_button);
+            assert_eq!(
+                shortless.body.bottom() - shortless.message.bottom(),
+                l.body.bottom() - l.message.bottom()
+            );
             let context = format!("hover at {scale}");
             let rects = [
                 ("chip", l.chip),
@@ -1134,7 +1426,7 @@ mod tests {
             assert_disjoint(&rects, &context);
             assert_whole_pixels(&rects, &context);
             // Everything keeps the card's padding.
-            let pad = (10.0 * l.scale).floor();
+            let pad = (9.0 * l.scale).floor();
             assert_inside(&l.body.inset(pad), &rects, &context);
             // Bars are centred on their rows.
             assert!(
