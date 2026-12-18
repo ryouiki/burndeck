@@ -16,6 +16,7 @@ doc = false
 
 [dependencies]
 burndeck-core.workspace = true
+burndeck-collect.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 windows = { workspace = true, features = [

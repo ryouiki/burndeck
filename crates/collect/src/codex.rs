@@ -186,6 +186,7 @@ pub fn official(account: &AccountConfig, ctx: &Ctx) -> Result<Reading, FetchErro
     }
 
     let mut cmd = Cmd::new(found.path)
+        .in_group(&ctx.children)
         .arg("app-server")
         .cwd(ctx.neutral_cwd())
         .timeout(APP_SERVER_TIMEOUT);

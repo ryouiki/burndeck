@@ -2,6 +2,10 @@
 //!
 //! ```text
 //! burndeck                          the rail, on this machine's data
+//! burndeck doctor
+//! burndeck fetch [--account <id>] [--source official|unofficial] [--json]
+//! burndeck statusline --account <id> [--chain <command>]
+//! burndeck claude-setup --config-dir <dir> --account <id> [--apply]
 //! burndeck --demo [variant]         the rail, on demo data
 //! burndeck --self-test <dir> [--demo <variant>]
 //!                                   scripted run of the real windows; PNGs into <dir>
@@ -11,9 +15,13 @@
 //!          [--zoom 1..8]
 //! ```
 //!
-//! Later subcommands (`statusline`, `fetch`, `doctor`) get their own
-//! [`Command`] variant and a branch in [`parse`].
 
+mod commands;
+mod setup;
+pub use commands::{doctor, fetch, statusline};
+pub use setup::claude_setup;
+
+use burndeck_core::{AccountConfig, Config, Provider, SourcePref};
 use std::path::PathBuf;
 
 use crate::demo::Variant;
@@ -34,6 +42,22 @@ pub enum Command {
         demo: Variant,
     },
     Help,
+    Version,
+    Doctor,
+    Statusline {
+        account: String,
+        chain: Option<String>,
+    },
+    Fetch {
+        account: Option<String>,
+        source: Option<SourcePref>,
+        json: bool,
+    },
+    ClaudeSetup {
+        config_dir: String,
+        account: String,
+        apply: bool,
+    },
     Render(RenderArgs),
 }
 
@@ -57,6 +81,14 @@ pub struct RenderArgs {
 pub const USAGE: &str = "\
 사용법:
   burndeck                       레일 실행 (이미 실행 중이면 그 레일을 보여 줌)
+  burndeck doctor                CLI 설치, 로그인과 Claude 스냅샷 점검
+  burndeck fetch [--account <id>] [--source official|unofficial] [--json]
+                                 계정별 사용량을 한 번 조회
+  burndeck statusline --account <id> [--chain \"<명령>\"]
+                                 Claude 상태줄 입력 저장 및 출력
+  burndeck claude-setup --config-dir <폴더> --account <id> [--apply]
+                                 상태줄 설정 미리 보기 (--apply로 백업 후 적용)
+  burndeck --version             버전 표시
   burndeck --demo [이름]         가상의 데이터로 레일 실행
   burndeck --self-test <폴더> [--demo <이름>]
                                  실제 창을 잠깐 띄워 상태별 화면을 PNG로 남기고 종료
@@ -88,9 +120,76 @@ fn choice<T>(flag: &str, text: &str, parsed: Option<T>, allowed: &str) -> Result
     })
 }
 
+fn subcommand(name: &str, mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let (mut account, mut source, mut config_dir, mut chain) = (None, None, None, None);
+    let (mut json, mut apply) = (false, false);
+    while let Some(flag) = args.next() {
+        match (name, flag.as_str()) {
+            (_, "--help" | "-h") => return Ok(Command::Help),
+            ("fetch" | "statusline" | "claude-setup", "--account") if account.is_none() => {
+                let id = value(&mut args, &flag)?;
+                let check = Config {
+                    accounts: vec![AccountConfig::new(&id, Provider::Claude, "", "A")],
+                    ..Config::default()
+                };
+                check
+                    .validate()
+                    .map_err(|_| "올바른 계정 ID를 지정하세요.")?;
+                account = Some(id);
+            }
+            ("fetch", "--source") if source.is_none() => {
+                source = Some(match value(&mut args, &flag)?.as_str() {
+                    "official" => SourcePref::Official,
+                    "unofficial" => SourcePref::Unofficial,
+                    _ => return Err("--source는 official 또는 unofficial입니다.".into()),
+                });
+            }
+            ("fetch", "--json") if !json => json = true,
+            ("statusline", "--chain") if chain.is_none() => chain = Some(value(&mut args, &flag)?),
+            ("claude-setup", "--config-dir") if config_dir.is_none() => {
+                let dir = value(&mut args, &flag)?;
+                if dir.trim().is_empty() || dir.starts_with("--") {
+                    return Err("--config-dir 뒤에 폴더가 필요합니다.".into());
+                }
+                config_dir = Some(dir);
+            }
+            ("claude-setup", "--apply") if !apply => apply = true,
+            _ => return Err("알 수 없거나 중복된 옵션입니다.".into()),
+        }
+    }
+    let required = "--account 뒤에 계정 ID가 필요합니다.";
+    Ok(match name {
+        "fetch" => Command::Fetch {
+            account,
+            source,
+            json,
+        },
+        "statusline" => Command::Statusline {
+            account: account.ok_or(required)?,
+            chain,
+        },
+        "claude-setup" => Command::ClaudeSetup {
+            config_dir: config_dir.ok_or("--config-dir 뒤에 폴더가 필요합니다.")?,
+            account: account.ok_or(required)?,
+            apply,
+        },
+        "doctor" => Command::Doctor,
+        "--version" => Command::Version,
+        _ => unreachable!(),
+    })
+}
+
 /// Parse the arguments after the program name.
 pub fn parse<I: IntoIterator<Item = String>>(args: I) -> Result<Command, String> {
     let mut args = args.into_iter().peekable();
+    if let Some(name) = args.next_if(|s| {
+        matches!(
+            s.as_str(),
+            "fetch" | "doctor" | "claude-setup" | "statusline" | "--version"
+        )
+    }) {
+        return subcommand(&name, args);
+    }
     let mut out: Option<PathBuf> = None;
     let mut self_test: Option<PathBuf> = None;
     let mut view: Option<View> = None;
@@ -223,6 +322,57 @@ mod tests {
 
     fn parse_str(args: &[&str]) -> Result<Command, String> {
         parse(args.iter().map(|s| s.to_string()))
+    }
+
+    #[test]
+    fn collector_commands_require_valid_local_aliases_and_explicit_sources() {
+        assert_eq!(parse_str(&["doctor"]), Ok(Command::Doctor));
+        assert_eq!(parse_str(&["--version"]), Ok(Command::Version));
+        assert_eq!(
+            parse_str(&[
+                "fetch",
+                "--json",
+                "--source",
+                "unofficial",
+                "--account",
+                "claude-a"
+            ]),
+            Ok(Command::Fetch {
+                account: Some("claude-a".into()),
+                source: Some(SourcePref::Unofficial),
+                json: true
+            })
+        );
+        assert_eq!(
+            parse_str(&["statusline", "--chain", "echo hi", "--account", "claude-b"]),
+            Ok(Command::Statusline {
+                account: "claude-b".into(),
+                chain: Some("echo hi".into())
+            })
+        );
+        assert_eq!(
+            parse_str(&[
+                "claude-setup",
+                "--config-dir",
+                "a b",
+                "--account",
+                "claude-b"
+            ]),
+            Ok(Command::ClaudeSetup {
+                config_dir: "a b".into(),
+                account: "claude-b".into(),
+                apply: false
+            })
+        );
+        for args in [
+            &["fetch", "--source", "official-then-unofficial"][..],
+            &["statusline", "--account", "../wrong"],
+            &["claude-setup", "--apply", "--account", "a"],
+            &["claude-setup", "--config-dir", "--apply", "--account", "a"],
+            &["doctor", "--apply"],
+        ] {
+            assert!(parse_str(args).is_err());
+        }
     }
 
     #[test]

@@ -104,8 +104,6 @@ pub enum HoverHit {
     #[default]
     None,
     Body,
-    /// "<account> 열기".
-    Open,
     /// "새로고침".
     Refresh,
 }
@@ -319,7 +317,6 @@ pub struct HoverLayout {
     pub short_value: Rect,
     /// The forecast sentence (or the status when there is no forecast).
     pub message: Rect,
-    pub open_button: Rect,
     pub refresh_button: Rect,
 }
 
@@ -350,8 +347,7 @@ pub fn hover_card(scale: f32) -> HoverLayout {
         short_bar: at(54.0, 87.0, 178.0, 8.0),
         short_value: at(236.0, 83.0, 52.0, 16.0),
         message: at(12.0, 105.0, 276.0, 18.0),
-        open_button: at(12.0, 132.0, 166.0, 28.0),
-        refresh_button: at(186.0, 132.0, 102.0, 28.0),
+        refresh_button: at(12.0, 132.0, 276.0, 28.0),
     }
 }
 
@@ -359,8 +355,6 @@ impl HoverLayout {
     pub fn hit(&self, x: f32, y: f32) -> HoverHit {
         if !in_rounded(&self.body, self.radius, x, y) {
             HoverHit::None
-        } else if self.open_button.contains(x, y) {
-            HoverHit::Open
         } else if self.refresh_button.contains(x, y) {
             HoverHit::Refresh
         } else {
@@ -858,7 +852,6 @@ mod tests {
                 ("short bar", l.short_bar),
                 ("short value", l.short_value),
                 ("message", l.message),
-                ("open", l.open_button),
                 ("refresh", l.refresh_button),
             ];
             assert_disjoint(&rects, &context);
@@ -886,15 +879,13 @@ mod tests {
             );
             assert_eq!(l.hit(l.header.cx(), l.header.cy()), HoverHit::Body);
             assert_eq!(
-                l.hit(l.open_button.cx(), l.open_button.cy()),
-                HoverHit::Open
-            );
-            assert_eq!(
                 l.hit(l.refresh_button.cx(), l.refresh_button.cy()),
                 HoverHit::Refresh
             );
-            let between = (l.open_button.right() + l.refresh_button.x) / 2.0;
-            assert_eq!(l.hit(between, l.open_button.cy()), HoverHit::Body);
+            assert_eq!(
+                l.hit(l.refresh_button.x + 1.0, l.refresh_button.cy()),
+                HoverHit::Refresh
+            );
         }
     }
 

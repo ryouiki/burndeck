@@ -1,6 +1,6 @@
 //! Child processes for the collectors.
 //!
-//! Every child is started without a shell and without a console window,
+//! Provider children are started without a shell or console window,
 //! with piped stdio, inside a job object that kills the whole process tree
 //! when the job handle is closed. Nothing started here can outlive the call
 //! (or the [`Session`]) that started it, even if burndeck itself crashes.
@@ -23,7 +23,7 @@ use std::os::windows::process::{ChildExt, CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command, Stdio};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use burndeck_core::model::FetchError;
@@ -53,6 +53,41 @@ const PIPE_GRACE: Duration = Duration::from_millis(750);
 /// How long to wait for a killed tree to disappear.
 const KILL_WAIT: Duration = Duration::from_secs(3);
 
+/// Per-owner cancellation, shared by the synchronous and session APIs.
+/// Weak references leave normal kill-on-drop ownership with the caller.
+#[derive(Clone, Default)]
+pub struct Children(Arc<Mutex<Group>>);
+
+#[derive(Default)]
+struct Group {
+    cancelled: bool,
+    jobs: Vec<Weak<Job>>,
+}
+
+impl Children {
+    pub fn cancel(&self) {
+        let mut group = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        group.cancelled = true;
+        for job in group.jobs.drain(..).filter_map(|job| job.upgrade()) {
+            job.terminate();
+        }
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.0.lock().unwrap_or_else(|p| p.into_inner()).cancelled
+    }
+
+    fn register(&self, job: &Arc<Job>) -> bool {
+        let mut group = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        if group.cancelled {
+            return false;
+        }
+        group.jobs.retain(|j| j.strong_count() != 0);
+        group.jobs.push(Arc::downgrade(job));
+        true
+    }
+}
+
 /// What to start and how.
 #[derive(Clone)]
 pub struct Cmd {
@@ -65,6 +100,8 @@ pub struct Cmd {
     timeout: Duration,
     stdout_cap: usize,
     stdin: Vec<u8>,
+    group: Option<Children>,
+    shell_command: Option<String>,
 }
 
 impl Cmd {
@@ -79,7 +116,23 @@ impl Cmd {
             timeout: DEFAULT_TIMEOUT,
             stdout_cap: DEFAULT_STDOUT_CAP,
             stdin: Vec::new(),
+            group: None,
+            shell_command: None,
         }
+    }
+
+    pub(crate) fn in_group(mut self, group: &Children) -> Self {
+        self.group = Some(group.clone());
+        self
+    }
+
+    /// Only for an explicitly supplied statusline command. cmd /s removes
+    /// the outer pair of quotes, leaving internal quotes and pipes intact.
+    pub fn statusline_chain(command: &str) -> Option<Self> {
+        let system = PathBuf::from(std::env::var_os("SystemRoot")?).join("System32");
+        let mut cmd = Self::new(system.join("cmd.exe")).args(["/d", "/s", "/c"]);
+        cmd.shell_command = Some(format!("\"{command}\""));
+        Some(cmd)
     }
 
     pub fn arg(mut self, arg: impl AsRef<OsStr>) -> Self {
@@ -148,6 +201,9 @@ impl Cmd {
     fn to_command(&self) -> Command {
         let mut command = Command::new(&self.exe);
         command.args(&self.args);
+        if let Some(raw) = &self.shell_command {
+            command.raw_arg(raw);
+        }
         for key in &self.env_remove {
             command.env_remove(key);
         }
@@ -290,7 +346,16 @@ fn run_inner(cmd: &Cmd, before_kill: &mut dyn FnMut(&Job)) -> Result<Output, Pro
     }
     drop(tx);
 
-    let timed_out = !wait_exit(&child, cmd.timeout);
+    // For a statusline chain even process startup and pipe draining count
+    // against the helper's short time budget.
+    let budget = |limit| {
+        if cmd.shell_command.is_some() {
+            cmd.timeout.saturating_sub(started.elapsed()).min(limit)
+        } else {
+            limit
+        }
+    };
+    let timed_out = !wait_exit(&child, budget(cmd.timeout));
     if timed_out {
         before_kill(&job);
         job.terminate();
@@ -316,9 +381,9 @@ fn run_inner(cmd: &Cmd, before_kill: &mut dyn FnMut(&Job)) -> Result<Output, Pro
     };
     // Normally the pipes reach end-of-file right after the exit. If a
     // descendant keeps them open, it is killed and they close.
-    take(Instant::now() + PIPE_GRACE, &mut pending);
+    take(Instant::now() + budget(PIPE_GRACE), &mut pending);
     job.terminate();
-    take(Instant::now() + KILL_WAIT, &mut pending);
+    take(Instant::now() + budget(KILL_WAIT), &mut pending);
 
     let exit_code = if timed_out {
         None
@@ -370,7 +435,7 @@ pub struct Shutdown {
 /// first.
 pub struct Session {
     child: Child,
-    job: Job,
+    job: Arc<Job>,
     stdin: Option<ChildStdin>,
     lines: Receiver<Vec<u8>>,
     stderr: Arc<Mutex<Vec<u8>>>,
@@ -524,6 +589,9 @@ struct Job(HANDLE);
 // SAFETY: a job handle is a process-wide kernel handle; using it from
 // another thread is allowed.
 unsafe impl Send for Job {}
+// SAFETY: job methods only call thread-safe kernel operations. Arc keeps
+// the handle open for the duration of a concurrent terminate call.
+unsafe impl Sync for Job {}
 
 impl Job {
     fn new() -> Result<Job, ProcError> {
@@ -604,14 +672,24 @@ impl Drop for Job {
 
 /// Start the child suspended, put it in a fresh job, then let it run: no
 /// descendant can be created outside the job.
-fn spawn_in_job(cmd: &Cmd) -> Result<(Child, Job), ProcError> {
-    let job = Job::new()?;
+fn spawn_in_job(cmd: &Cmd) -> Result<(Child, Arc<Job>), ProcError> {
+    let job = Arc::new(Job::new()?);
+    if cmd.group.as_ref().is_some_and(Children::cancelled) {
+        return Err(ProcError::Job);
+    }
     let mut child = cmd.to_command().spawn().map_err(|e| match e.kind() {
         io::ErrorKind::NotFound => ProcError::NotFound,
         kind => ProcError::Spawn(kind),
     })?;
     if !job.assign(&child) {
         let _ = child.kill();
+        let _ = child.wait();
+        return Err(ProcError::Job);
+    }
+    // Register while still suspended. A concurrent shutdown either sees the
+    // assigned job or prevents the child from being resumed at all.
+    if cmd.group.as_ref().is_some_and(|g| !g.register(&job)) {
+        job.terminate();
         let _ = child.wait();
         return Err(ProcError::Job);
     }
@@ -835,6 +913,21 @@ mod tests {
             err.to_fetch_error().class,
             burndeck_core::model::FetchErrorClass::Unsupported
         );
+    }
+
+    #[test]
+    fn cancellation_stops_only_the_owners_jobs_and_blocks_followups() {
+        let group = Children::default();
+        let cmd = cmd_exe().arg(ping_60s()).in_group(&group);
+        let mut session = Session::spawn(&cmd).unwrap();
+        let pid = session.child.id();
+        assert!(process_is_alive(pid));
+        group.cancel();
+        assert!(wait_exit(&session.child, KILL_WAIT));
+        assert!(!process_is_alive(pid));
+        assert!(session.send_line("ignored").is_err());
+        assert!(run(&cmd).is_err());
+        assert_eq!(run(&cmd_exe().arg("exit 0")).unwrap().exit_code, Some(0));
     }
 
     #[test]

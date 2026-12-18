@@ -31,39 +31,46 @@ crates/
   - 상태 밴드: `d < -5%p` 남는 중, `-5..+10%p` 페이스 맞음, `> +10%p` 과속, `u ≥ 100%` 완소
 - **순위**: `S = W(%p) / max(h, 6) × avail × conf`. short 창이 95% 이상이면 `avail = 0`, `conf`는 live 1.0 / stale 0.6 / 그 외 0. 상위 3개에 1·2·3 배지, 1위가 "지금" 캡슐
 - **설정**: 기기별 `%APPDATA%\burndeck\config.toml`. 계정 목록, 계정별 `source`(`official` 기본 / `unofficial` / `official-then-unofficial`), 폴링 간격, 도킹 위치
-- **저장**: `%LOCALAPPDATA%\burndeck\` 아래 계정별 최신 스냅샷과 24시간 이력(JSONL). 토큰이나 계정 식별자는 저장하지 않음
+- **저장**: `%LOCALAPPDATA%\burndeck\` 아래 계정별 최신 상태와 8일 이력(JSONL). 이력에는 로컬 별칭과 시각, 사용률, 리셋 시각만 저장
 - **문구**: 한국어 표시 문자열 생성(남은 시간, 캡션, 예측 문장)
 
 ### burndeck-collect
 
-수집기는 `fetch(&AccountConfig) -> Result<Reading, FetchError>` 하나만 구현합니다. 공급자별 구체 경로는 `probes/`의 실측 결과를 따릅니다.
+레일과 `fetch` 명령은 `burndeck_collect::fetch_account(&AccountConfig, &Ctx)`로 `Reading` 또는 `FetchError`를 받습니다. 계정의 `source` 설정에 따라 다음 경로를 선택합니다.
 
 | 공급자 | official | unofficial |
 |---|---|---|
-| Claude | statusline 캡처 스냅샷 파일 읽기 | `api/oauth/usage` 읽기 전용 GET |
-| Codex | `codex app-server` JSON-RPC | rollout 파일의 마지막 `rate_limits` |
-| Gemini (Antigravity) | `agy usage --json` | (보류) |
-| Grok | `grok usage --json` | CLI 과금 엔드포인트 GET |
+| Claude | 상태줄 스냅샷, 필요 시 `claude -p "/usage"` | `api/oauth/usage` GET → CLI 캐시 |
+| Codex | `codex app-server` JSON-RPC | `wham/usage` GET → rollout 로그 |
+| Gemini (Antigravity) | `agy --log-file NUL usage --json` | 미지원 |
+| Grok | `grok usage --json` → `grok agent stdio`의 `_x.ai/billing` | 과금 GET → CLI 로그 |
 
-공통 규칙:
-
-- 토큰을 갱신하지 않고, CLI의 자격 증명·설정 파일에 쓰지 않는다
-- 토큰 값은 메모리에서만 쓰고 로그·스냅샷·오류 메시지에 넣지 않는다
-- 만료된 토큰이면 네트워크 호출 없이 `expired`를 돌려준다
-- 자식 프로세스는 콘솔 창 없이 띄우고 시간 제한 후 반드시 종료한다
-- 비공식 HTTP는 호출당 1회, 재시도 없음. 429를 받으면 다음 주기를 건너뛴다
-- 폴링 간격은 계정당 기본 10분에 ±20% 지터, Antigravity는 기본 30분
+- 기본값은 공식 경로다. `official-then-unofficial`은 공식 조회가 실패하거나 숫자가 없을 때만 비공식 경로를 시도한다.
+- `active_refresh`의 기본값은 Claude가 `true`, 나머지는 `false`다. Claude는 스냅샷이 없거나 오래됐을 때 CLI로 최신 값을 조회할 수 있다. 이때 CLI가 자기 로그인을 갱신할 수 있다. Claude에서 이 옵션을 끄면 공식 경로는 스냅샷만 읽는다.
+- burndeck은 토큰을 직접 갱신하거나 CLI 자격 증명에 쓰지 않는다. 비공식 HTTP는 만료되지 않은 토큰을 메모리에서만 사용하고 발급사의 고정 HTTPS 호스트에 한 번만 전송한다. 리다이렉트와 재시도는 허용하지 않는다.
+- 수집기 자식 프로세스는 일시 중단 상태로 만들어 Windows 작업 개체에 넣은 뒤 실행한다. 제한 시간 초과와 종료 시 해당 프로세스 트리만 종료한다.
 
 ### burndeck (app)
 
-실행 파일 하나가 인자에 따라 다르게 동작합니다.
-
 | 명령 | 동작 |
 |---|---|
-| `burndeck` | 레일 UI 실행 (중복 실행 방지) |
-| `burndeck statusline --account <id>` | Claude Code statusline 명령으로 등록되는 캡처 도우미. stdin JSON에서 `rate_limits`를 읽어 스냅샷을 쓰고, 기존 statusline 명령이 있으면 그대로 이어서 실행 |
-| `burndeck fetch [--account <id>]` | 수집을 1회 실행하고 정규화된 JSON을 출력 (점검용) |
-| `burndeck doctor` | 이 PC에서 발견된 CLI와 로그인 상태를 점검 |
+| `burndeck` | 세션당 한 번 레일 UI 실행 |
+| `statusline --account <id> [--chain "<명령>"]` | stdin JSON 캡처. 기존 명령이 있으면 같은 바이트를 보내고 그 출력을 전달. 실패 시에도 기본 문구와 종료 코드 0 반환 |
+| `fetch [--account <id>] [--source official\|unofficial] [--json]` | 일회성 진단. 정규화한 수치 또는 오류 분류 출력. 레일 상태와 이력은 변경하지 않음 |
+| `doctor` | CLI 설치와 로그인 흔적, 설정, Claude 스냅샷의 존재와 나이 점검. CLI나 네트워크 호출 없음 |
+| `claude-setup --config-dir <폴더> --account <id> [--apply]` | 상태줄 설정과 로그인 안내 표시. 명시적으로 적용할 때만 기존 파일을 백업한 후 `settings.json`에 반영 |
+| `--demo`, `--render-png`, `--self-test` | 가상 데이터로 레일 실행, 오프스크린 렌더링, 실제 창의 상호작용과 PNG 검증 |
+
+#### 시작과 갱신
+
+1. 설정이 없으면 `detect::detect` → `Config::default_for_detected` → `to_toml_with_help` 순으로 초기 파일을 만든다. 기존 설정 파일은 덮어쓰지 않는다. 설정 오류는 내용을 인용하지 않고 트레이 설명과 로그에 종류만 표시한다.
+2. `states/<id>.json`과 `history.jsonl`을 읽어 공유 모델을 만든다. 창이 첫 보드를 그려 마지막 값을 보여 주고 `WM_MODEL`을 보내는 함수를 등록한 뒤 워커가 시작된다.
+3. 워커는 `Shared::wait`의 조건 변수에서 다음 조회 시각, 수동 요청, 분 단위 틱 또는 종료 신호를 기다린다. UI의 분 단위 타이머가 워커에 설정 파일 수정 시각 확인을 요청한다. 변경된 설정이 검증에 실패하면 직전 설정과 스케줄을 유지한다.
+4. 계정별 `poll_minutes_for`에 ±20% 지터를 적용한다. 기본 10분, Gemini는 기본 30분이다. 수동 새로고침도 직전 시도 후 60초(Gemini는 300초)를 기다려야 한다. 비공식 경로는 지정한 간격보다 자주 호출하지 않는다. 그 사이에는 혼합 경로에서도 공식 조회만 허용한다. 조회 제한이 이어지면 다음 간격을 두 배씩 늘린다(최대 2시간).
+5. 워커는 모델 잠금을 풀고 한 번에 한 계정만 조회한다. `AccountState::apply` 후 값이 바뀌면 `History::record_reading`이 채택한 표본만 추가한다. 상태 저장 후 `Shared::update`로 UI를 깨운다. UI는 `Shared::snapshot`에서 `build_board`를 호출하고 표시가 달라질 때 그린다.
+6. 종료 메뉴와 `WM_ENDSESSION`에서 워커의 자식 작업을 취소하고 대기를 깨운다. 메시지 루프를 빠져나와 스레드가 끝날 때까지 기다린다.
+
+`BURNDECK_HOME`이 있으면 설정은 그 아래 `config/config.toml`, 데이터는 `data/`로 옮긴다. 공급자 홈은 바뀌지 않는다. 데이터 폴더에 계정 상태와 이력 외에 `claude/<id>.json`과 캡처 보조 파일, `ui.json`, `burndeck.log`를 둔다. 로그는 고정 이벤트와 UTC 시각만 담고 256 KiB에서 이전 파일 하나를 `burndeck.log.1`로 남긴다.
 
 #### 창과 렌더링
 
@@ -82,7 +89,7 @@ crates/
 | 호버 카드 | +300×172 별도 팝업 | 링 위에 마우스 |
 | 확장 | 528×488 | 레일 클릭 |
 
-- 드래그로 이동, 화면 가장자리 12px 안에서 스냅. 위치는 설정에 저장
+- 드래그로 이동, 화면 가장자리 12px 안에서 스냅. 위치는 `ui.json`에 저장
 - 우클릭과 트레이 아이콘에서 같은 메뉴: 새로고침, 설정 파일 열기, 유령 모드, 시작 시 실행, 종료
 - 전체 화면 앱이 앞에 있으면 숨김 (AppBar 알림 사용, 폴링 없음)
 - Windows 라이트/다크 테마를 따라감
@@ -95,7 +102,7 @@ crates/
 
 - 설정과 상태는 기기마다 따로 둔다. 그 PC에서 발견된 로그인만 타일이 된다
 - 배포는 GitHub Actions가 태그마다 `burndeck.exe`를 릴리스에 올리고, 각 PC에서 `gh release download`로 받는다
-- 사용량 자체는 계정 단위로 서버에 있으므로 PC 간 동기화 없이도 값이 맞는다. 다만 Claude 공식 경로는 그 PC에서 해당 계정을 쓸 때만 갱신된다
+- 사용량 자체는 계정 단위로 서버에 있으므로 PC 간 동기화 없이도 값이 맞는다. Claude 상태줄 캡처는 해당 PC에서 대화할 때 갱신되고, 기본 설정에서는 쉬는 계정도 CLI가 조회한다
 
 ## 빌드 환경
 

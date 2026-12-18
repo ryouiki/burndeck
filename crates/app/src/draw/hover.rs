@@ -11,9 +11,7 @@ use crate::gfx::{Align, Canvas};
 use crate::layout::{HoverHit, HoverLayout};
 use crate::theme::SURFACE_ALPHA_ACTIVE;
 
-/// Label of the first button, after the account's name.
-pub const OPEN_SUFFIX: &str = "열기";
-/// Label of the second button.
+/// The card's only action.
 pub const REFRESH_LABEL: &str = "새로고침";
 
 /// "6분 전 · statusline": age and collector method of the shown numbers.
@@ -120,30 +118,17 @@ fn paint_row(
     canvas.text(&text, value, Align::Right, &style);
 }
 
-fn paint_button(
-    canvas: &Canvas<'_>,
-    ink: &Ink<'_>,
-    rect: Rect,
-    label: &str,
-    primary: bool,
-    hovered: bool,
-) {
+fn paint_button(canvas: &Canvas<'_>, ink: &Ink<'_>, rect: Rect, label: &str, hovered: bool) {
     let radius = ink.px(8.0);
     if hovered {
         canvas.fill_round_rect(rect, radius, ink.p.hover);
     }
-    let border = if primary {
-        ink.p.muted.faded(0.7)
-    } else {
-        ink.p.border_strong
-    };
-    canvas.stroke_round_rect(rect, radius, ink.line(), border);
-    let color = if primary { ink.p.fg } else { ink.p.muted };
+    canvas.stroke_round_rect(rect, radius, ink.line(), ink.p.muted.faded(0.7));
     canvas.text(
         label,
         rect.inset(ink.px(8.0)),
         Align::Center,
-        &ink.strong(color),
+        &ink.strong(ink.p.fg),
     );
 }
 
@@ -249,21 +234,11 @@ pub fn paint(
     }
     canvas.text(message, message_rect, Align::Left, &ink.body(color));
 
-    let open = format!("{} {OPEN_SUFFIX}", account.label);
-    paint_button(
-        canvas,
-        &ink,
-        l.open_button,
-        &open,
-        true,
-        hover == HoverHit::Open,
-    );
     paint_button(
         canvas,
         &ink,
         l.refresh_button,
         REFRESH_LABEL,
-        false,
         hover == HoverHit::Refresh,
     );
 }

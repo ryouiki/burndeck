@@ -7,6 +7,7 @@
 //! loop {
 //!   match shared.wait(until_next_poll) {               shared.request_refresh()   // menu, footer, card
 //!     Wake::Shutdown => break,                         shared.shutdown()          // on exit
+//!     Wake::Minute => check_config(),                  shared.minute_tick()       // UI timer
 //!     Wake::Refresh | Wake::Timeout => {
 //!       shared.update(|m| m.refreshing = true);
 //!       ... fetch, without holding the lock ...
@@ -30,6 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use burndeck_collect::proc::Children;
 use burndeck_core::{build_board, AccountState, Board, Config, EpochSecs, History, LocalClock};
 
 /// Where "now" comes from.
@@ -71,6 +73,8 @@ pub fn system_millis() -> i64 {
 #[derive(Debug, Clone, Default)]
 pub struct Model {
     pub config: Config,
+    /// A fixed, safe message. Parser diagnostics can contain user text.
+    pub config_problem: Option<&'static str>,
     /// One state per account that has been tried; matched to the config by
     /// id, so order and missing entries do not matter.
     pub states: Vec<AccountState>,
@@ -114,6 +118,7 @@ impl Model {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Snapshot {
     pub board: Board,
+    pub config_problem: Option<&'static str>,
     pub clock: LocalClock,
     pub next_poll: Option<EpochSecs>,
     pub refreshing: bool,
@@ -124,6 +129,8 @@ pub struct Snapshot {
 /// Why [`Shared::wait`] returned.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Wake {
+    /// The UI's minute timer fired. Check the file and the wall clock.
+    Minute,
     /// The user asked for fresh numbers.
     Refresh,
     /// The timeout passed: the scheduled poll is due.
@@ -134,6 +141,7 @@ pub enum Wake {
 
 #[derive(Default)]
 struct Signals {
+    minute: bool,
     refresh: bool,
     shutdown: bool,
 }
@@ -141,6 +149,7 @@ struct Signals {
 type Waker = Box<dyn Fn() + Send + Sync>;
 
 struct Inner {
+    children: Children,
     model: Mutex<Model>,
     signals: Mutex<Signals>,
     signalled: Condvar,
@@ -168,6 +177,7 @@ impl Shared {
     pub fn new(model: Model) -> Shared {
         Shared {
             inner: Arc::new(Inner {
+                children: Children::default(),
                 model: Mutex::new(model),
                 signals: Mutex::new(Signals::default()),
                 signalled: Condvar::new(),
@@ -182,9 +192,15 @@ impl Shared {
     /// Change the model and wake the UI. Keep `change` short: the UI thread
     /// takes the same lock to build its board. Never fetch inside it.
     pub fn update<R>(&self, change: impl FnOnce(&mut Model) -> R) -> R {
-        let result = change(&mut lock(&self.inner.model));
+        let result = self.stage(change);
         self.notify();
         result
+    }
+
+    /// Stage a worker result under the lock. The worker persists the copy
+    /// outside the lock, then publishes the next due time with update().
+    pub(crate) fn stage<R>(&self, change: impl FnOnce(&mut Model) -> R) -> R {
+        change(&mut lock(&self.inner.model))
     }
 
     /// Sleep until the user asks for a refresh, the app closes, or `timeout`
@@ -196,6 +212,9 @@ impl Shared {
         loop {
             if signals.shutdown {
                 return Wake::Shutdown;
+            }
+            if std::mem::take(&mut signals.minute) {
+                return Wake::Minute;
             }
             if signals.refresh {
                 signals.refresh = false;
@@ -220,6 +239,10 @@ impl Shared {
         lock(&self.inner.signals).shutdown
     }
 
+    pub(crate) fn children(&self) -> Children {
+        self.inner.children.clone()
+    }
+
     // ---- UI side ----------------------------------------------------------
 
     /// Read the model without changing it (and without waking anyone).
@@ -233,10 +256,16 @@ impl Shared {
         self.inner.signalled.notify_all();
     }
 
+    pub(crate) fn minute_tick(&self) {
+        lock(&self.inner.signals).minute = true;
+        self.inner.signalled.notify_one();
+    }
+
     /// Tell the feeder to stop. Its `wait` returns [`Wake::Shutdown`] from
     /// now on.
     pub fn shutdown(&self) {
         lock(&self.inner.signals).shutdown = true;
+        self.inner.children.cancel();
         self.inner.signalled.notify_all();
     }
 
@@ -268,6 +297,7 @@ impl Shared {
         let now = model.time.now(system_millis);
         let clock = model.clock.unwrap_or(system_clock);
         Snapshot {
+            config_problem: model.config_problem,
             board: build_board(&model.config, &model.states, &model.history, now, &clock),
             clock,
             next_poll: model.next_refresh,
@@ -349,10 +379,14 @@ mod tests {
         assert_eq!(shared.wait(Duration::from_millis(5)), Wake::Timeout);
         shared.request_refresh();
         shared.request_refresh();
+        shared.minute_tick();
+        shared.minute_tick();
+        assert_eq!(shared.wait(Duration::ZERO), Wake::Minute);
         assert_eq!(shared.wait(Duration::from_secs(60)), Wake::Refresh);
         assert_eq!(shared.wait(Duration::ZERO), Wake::Timeout, "one refresh");
         shared.request_refresh();
         shared.shutdown();
+        assert!(shared.children().cancelled());
         assert!(shared.is_shutting_down());
         assert_eq!(shared.wait(Duration::from_secs(60)), Wake::Shutdown);
         assert_eq!(shared.wait(Duration::from_secs(60)), Wake::Shutdown);

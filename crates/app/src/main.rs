@@ -6,6 +6,7 @@
 
 #![windows_subsystem = "windows"]
 
+use std::io::{self, Write};
 use std::process::ExitCode;
 
 use burndeck::cli::{self, Command, RenderArgs};
@@ -53,8 +54,26 @@ fn render_png(args: &RenderArgs) -> Result<String, String> {
     ))
 }
 
+fn print_result(result: Result<String, String>) -> ExitCode {
+    match result {
+        Ok(summary) => {
+            let _ = writeln!(io::stdout(), "{summary}");
+            ExitCode::SUCCESS
+        }
+        Err(message) => {
+            let _ = writeln!(io::stderr(), "burndeck: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
-    let command = cli::parse(std::env::args().skip(1));
+    let mut args = std::env::args_os()
+        .skip(1)
+        .map(|s| s.to_string_lossy().into_owned())
+        .peekable();
+    let statusline = args.peek().is_some_and(|s| s == "statusline");
+    let command = cli::parse(args);
     if let Ok(Command::Run { demo }) = command {
         // The rail has no console: a failure to start is shown in a box.
         return match ui::run(demo) {
@@ -68,21 +87,29 @@ fn main() -> ExitCode {
 
     win::attach_parent_console();
     match command {
-        Ok(Command::Run { .. }) => ExitCode::SUCCESS,
-        Ok(Command::Help) => {
-            println!("{}", cli::USAGE);
+        Ok(Command::Statusline { account, chain }) => {
+            cli::statusline(&account, chain.as_deref());
             ExitCode::SUCCESS
         }
-        Ok(Command::Render(args)) => match render_png(&args) {
-            Ok(summary) => {
-                println!("{summary}");
-                ExitCode::SUCCESS
-            }
-            Err(message) => {
-                eprintln!("burndeck: {message}");
-                ExitCode::FAILURE
-            }
-        },
+        Err(_) if statusline => {
+            let _ = writeln!(io::stdout(), "[Claude]");
+            ExitCode::SUCCESS
+        }
+        Ok(Command::Fetch {
+            account,
+            source,
+            json,
+        }) => print_result(cli::fetch(account.as_deref(), source, json)),
+        Ok(Command::ClaudeSetup {
+            config_dir,
+            account,
+            apply,
+        }) => print_result(cli::claude_setup(&config_dir, &account, apply)),
+        Ok(Command::Doctor) => print_result(cli::doctor()),
+        Ok(Command::Version) => print_result(Ok(format!("burndeck {}", env!("CARGO_PKG_VERSION")))),
+        Ok(Command::Run { .. }) => ExitCode::SUCCESS,
+        Ok(Command::Help) => print_result(Ok(cli::USAGE.to_string())),
+        Ok(Command::Render(args)) => print_result(render_png(&args)),
         Ok(Command::SelfTest { dir, demo }) => match ui::self_test(&dir, demo) {
             Ok((report, passed)) => {
                 print!("{report}");

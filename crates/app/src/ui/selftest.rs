@@ -632,6 +632,7 @@ pub fn self_test(dir: &Path, variant: Variant) -> Result<(String, bool), String>
         class: CLASS.to_string(),
         config_path: dir.join("config.toml"),
         state_path: Some(state_file.clone()),
+        log_path: None,
         tray: false,
         appbar: false,
         take_focus: false,

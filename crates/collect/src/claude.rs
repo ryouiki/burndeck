@@ -834,6 +834,7 @@ pub fn stored_login(dir: &Path) -> StoredLogin {
 /// config folder is then set explicitly, and only when it has one.
 fn claude_cmd(exe: PathBuf, account: &AccountConfig, ctx: &Ctx) -> Cmd {
     let mut cmd = Cmd::new(exe)
+        .in_group(&ctx.children)
         .cwd(ctx.neutral_cwd())
         .env_remove_prefix("CLAUDE")
         .env_remove_prefix("ANTHROPIC_");

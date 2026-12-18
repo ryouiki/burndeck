@@ -278,8 +278,7 @@ impl App {
                 let (x, y) = m.point();
                 match hit_at(self, x, y) {
                     HoverHit::Refresh => self.refresh(),
-                    // Opening an account's tool is not built yet.
-                    HoverHit::Open | HoverHit::Body | HoverHit::None => {}
+                    HoverHit::Body | HoverHit::None => {}
                 }
             }
             msg::MOUSEACTIVATE => return Reply::Done(msg::MA_NOACTIVATE),

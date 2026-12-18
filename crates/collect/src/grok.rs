@@ -268,6 +268,7 @@ impl Install<'_> {
     /// - API-key variables removed, so that the CLI reports the plan login.
     fn base_cmd(&self, ctx: &Ctx) -> Cmd {
         let mut cmd = Cmd::new(self.exe)
+            .in_group(&ctx.children)
             .cwd(ctx.neutral_cwd())
             .env_remove("XAI_API_KEY")
             .env_remove("GROK_API_KEY")

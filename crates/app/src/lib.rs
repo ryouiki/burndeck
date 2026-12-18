@@ -20,7 +20,20 @@ pub mod geom;
 pub mod gfx;
 pub mod layout;
 pub mod model;
+pub mod paths;
 pub mod render;
 pub mod theme;
 pub mod ui;
 pub mod win;
+mod worker;
+
+#[cfg(test)]
+fn test_dir(name: &str) -> std::path::PathBuf {
+    let dir = std::env::current_exe().unwrap().with_file_name(format!(
+        "burndeck-{name}-{}-{}",
+        std::process::id(),
+        model::system_millis()
+    ));
+    std::fs::create_dir(&dir).unwrap();
+    dir
+}

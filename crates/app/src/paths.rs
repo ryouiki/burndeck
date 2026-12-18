@@ -10,10 +10,12 @@
 //!     burndeck.log, burndeck.log.1        what the worker did
 //! ```
 //!
-//! `BURNDECK_HOME` replaces both folders with one (tests, trying things out
-//! without touching the real files).
+//! `BURNDECK_HOME` moves both roots under a single directory.
 
-use std::path::PathBuf;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use burndeck_core::store;
 
@@ -27,6 +29,29 @@ const STATES_DIR: &str = "states";
 const LOG_FILE: &str = "burndeck.log";
 const UI_FILE: &str = "ui.json";
 const UI_DEMO_FILE: &str = "ui-demo.json";
+const LOG_LIMIT: u64 = 256 * 1024;
+
+/// Both threads log fixed events only. Never accept a formatted diagnostic,
+/// path, account name or provider payload, even on the error path.
+pub(crate) fn log(path: &Path, event: &'static str) {
+    static WRITER: Mutex<()> = Mutex::new(());
+    let _guard = WRITER.lock().unwrap_or_else(|p| p.into_inner());
+    let line = format!(
+        "{} {event}\n",
+        burndeck_core::to_iso8601(burndeck_collect::util::now_epoch())
+    );
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    if fs::metadata(path).is_ok_and(|m| m.len() + line.len() as u64 > LOG_LIMIT)
+        && fs::rename(path, path.with_extension("log.1")).is_err()
+    {
+        return;
+    }
+    if let Ok(mut file) = OpenOptions::new().append(true).create(true).open(path) {
+        let _ = file.write_all(line.as_bytes());
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Paths {
@@ -55,12 +80,12 @@ impl Paths {
         })
     }
 
-    /// Config and data together in one folder (what `BURNDECK_HOME` does).
+    /// Preserve the split between editable config and generated data.
     pub fn in_folder(home: impl Into<PathBuf>) -> Paths {
         let home = home.into();
         Paths {
-            config: home.join(CONFIG_FILE),
-            data_dir: home,
+            config: home.join("config").join(CONFIG_FILE),
+            data_dir: home.join("data"),
         }
     }
 
@@ -86,12 +111,36 @@ impl Paths {
     pub fn log_file(&self) -> PathBuf {
         self.data_dir.join(LOG_FILE)
     }
+
+    pub(crate) fn log(&self, event: &'static str) {
+        log(&self.log_file(), event);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::path::Path;
+
+    #[test]
+    fn rotation_keeps_one_bounded_previous_log() {
+        let home = crate::test_dir("rotation");
+        let paths = Paths::in_folder(&home);
+        fs::create_dir(&paths.data_dir).unwrap();
+        let log = paths.log_file();
+        for byte in *b"ab" {
+            fs::write(&log, vec![byte; LOG_LIMIT as usize]).unwrap();
+            paths.log("worker started");
+            assert_eq!(
+                fs::read(log.with_extension("log.1")).unwrap(),
+                vec![byte; LOG_LIMIT as usize]
+            );
+            assert!(fs::read_to_string(&log)
+                .unwrap()
+                .ends_with(" worker started\n"));
+        }
+        fs::remove_dir_all(home).unwrap();
+    }
 
     #[test]
     fn paths_come_from_the_environment() {
@@ -136,11 +185,11 @@ mod tests {
             _ => None,
         };
         let paths = Paths::from_lookup(&env).expect("paths");
-        assert_eq!(paths.config, Path::new(r"X:\try\config.toml"));
-        assert_eq!(paths.data_dir, Path::new(r"X:\try"));
+        assert_eq!(paths.config, Path::new(r"X:\try\config\config.toml"));
+        assert_eq!(paths.data_dir, Path::new(r"X:\try\data"));
         assert_eq!(
             paths.account_state_file("codex"),
-            Path::new(r"X:\try\states\codex.json")
+            Path::new(r"X:\try\data\states\codex.json")
         );
         // Alone it is enough.
         let only = |name: &str| (name == "BURNDECK_HOME").then(|| PathBuf::from(r"X:\try"));
@@ -149,6 +198,6 @@ mod tests {
         let paths = Paths::in_folder(r"X:\try");
         assert!(paths
             .account_state_file("..\\..\\evil")
-            .starts_with(r"X:\try\states"));
+            .starts_with(r"X:\try\data\states"));
     }
 }

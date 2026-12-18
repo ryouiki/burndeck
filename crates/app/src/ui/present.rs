@@ -238,7 +238,11 @@ impl App {
         if self.tray.is_none() {
             return;
         }
-        let shown = (TrayMark::of(&self.board), tray_tip(&self.board));
+        let tip = self.config_problem.map_or_else(
+            || tray_tip(&self.board),
+            |message| format!("burndeck · {message}"),
+        );
+        let shown = (TrayMark::of(&self.board), tip);
         if !force && self.tray_shown.as_ref() == Some(&shown) {
             return;
         }

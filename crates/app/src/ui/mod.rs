@@ -23,7 +23,8 @@ mod present;
 mod selftest;
 pub mod state;
 
-pub use launch::{demo_model, load_model, run, spawn_demo_feeder, Paths};
+pub use crate::paths::Paths;
+pub use launch::{demo_model, run, spawn_demo_feeder};
 pub use selftest::self_test;
 
 use std::path::PathBuf;
@@ -91,6 +92,8 @@ pub struct Options {
     /// Where position, pin and ghost are remembered; `None` remembers
     /// nothing.
     pub state_path: Option<PathBuf>,
+    /// Real rail only. Demo and self-test never write the worker log.
+    pub log_path: Option<PathBuf>,
     /// Put an icon in the notification area.
     pub tray: bool,
     /// Hide while a full-screen application is in the foreground.
@@ -142,6 +145,8 @@ pub struct App {
     card: Layer,
 
     board: Board,
+    config_problem: Option<&'static str>,
+    rail_config: burndeck_core::Rail,
     clock: LocalClock,
     next_poll: Option<EpochSecs>,
     theme: ThemeKind,
@@ -216,7 +221,8 @@ impl App {
             .as_deref()
             .map(AppState::load)
             .unwrap_or_default();
-        let settings = model.read(|m| m.config.rail.overlaid(&stored.ui));
+        let rail_config = model.read(|m| m.config.rail.clone());
+        let settings = rail_config.overlaid(&stored.ui);
         let snapshot = model.snapshot(system_millis(), system_clock());
         let theme = options.theme.unwrap_or_else(system_theme);
 
@@ -227,6 +233,8 @@ impl App {
             rail,
             card,
             board: snapshot.board,
+            config_problem: snapshot.config_problem,
+            rail_config,
             clock: snapshot.clock,
             next_poll: snapshot.next_poll,
             theme,
@@ -385,6 +393,28 @@ impl App {
     /// drawn changed.
     fn refresh_board(&mut self) {
         let snapshot = self.model.snapshot(system_millis(), system_clock());
+        if let Some(path) = &self.options.log_path {
+            crate::paths::log(path, "board rebuilt");
+        }
+        if self.config_problem != snapshot.config_problem {
+            self.config_problem = snapshot.config_problem;
+            self.update_tray(false);
+        }
+        let rail = self.model.read(|m| m.config.rail.clone());
+        if self.rail_config != rail {
+            self.rail_config = rail;
+            let stored = self
+                .options
+                .state_path
+                .as_deref()
+                .map(AppState::load)
+                .unwrap_or_default();
+            let settings = self.rail_config.overlaid(&stored.ui);
+            self.dock = settings.dock;
+            self.place_initially(settings.position);
+            self.apply_ghost(settings.ghost);
+            self.rail_dirty = true;
+        }
         let mut board = snapshot.board;
         // The build time alone is not a change.
         let built = std::mem::replace(&mut board.generated_at, self.board.generated_at);
@@ -424,6 +454,7 @@ impl App {
         let hwnd = self.rail.body();
         match id {
             TIMER_MINUTE => {
+                self.model.minute_tick();
                 self.refresh_board();
                 self.arm_minute_timer();
             }
@@ -512,20 +543,17 @@ impl App {
     }
 
     pub(crate) fn open_config(&self) {
-        let path = &self.options.config_path;
-        let target = if path.exists() {
-            Some(path.as_path())
-        } else {
-            // Nothing to edit yet: show where it will be.
-            path.parent().filter(|dir| dir.exists())
-        };
-        match target {
-            Some(target) if win::open_file(target) => {}
-            _ => win::debug_log("the config file could not be opened"),
+        if !win::open_file(&self.options.config_path) {
+            win::debug_log("the config file could not be opened");
         }
     }
 
     pub(crate) fn set_ghost(&mut self, on: bool) {
+        self.apply_ghost(on);
+        self.save_state();
+    }
+
+    fn apply_ghost(&mut self, on: bool) {
         if self.ghost == on {
             return;
         }
@@ -541,7 +569,6 @@ impl App {
         }
         self.rail.set_click_through(on);
         self.rail_dirty = true;
-        self.save_state();
     }
 
     pub(crate) fn toggle_pin(&mut self) {
@@ -667,6 +694,7 @@ impl App {
             msg::TIMER => self.timer(m.wparam),
             msg::SYNC | msg::DPICHANGED | msg::DISPLAYCHANGE | msg::SETTINGCHANGE => self.sync(),
             msg::TIMECHANGE => {
+                self.model.minute_tick();
                 self.refresh_board();
                 self.arm_minute_timer();
             }

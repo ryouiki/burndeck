@@ -78,6 +78,7 @@ const MAX_SCOPE_CHARS: usize = 32;
 ///   one (agy sets up a workspace for the directory it is started in).
 fn usage_cmd(agy: &Path, ctx: &Ctx) -> Cmd {
     Cmd::new(agy)
+        .in_group(&ctx.children)
         .args(["--log-file", "NUL", "usage", "--json"])
         .env("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         .env("NO_COLOR", "1")

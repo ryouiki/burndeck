@@ -60,6 +60,8 @@ pub struct Ctx {
     pub home: PathBuf,
     /// Client name sent to vendors. Defaults to [`CLIENT_NAME`].
     pub client_name: String,
+    /// Cancelling a context stops only child jobs associated with it.
+    pub children: proc::Children,
     env: Arc<EnvFn>,
 }
 
@@ -86,6 +88,7 @@ impl Ctx {
             data_dir: data_dir.into(),
             home: home.into(),
             client_name: CLIENT_NAME.to_string(),
+            children: proc::Children::default(),
             env: Arc::new(env),
         }
     }
@@ -136,11 +139,9 @@ impl Ctx {
         let text = path.to_string_lossy();
         let home = self.home.to_string_lossy();
         let home = home.trim_end_matches(['/', '\\']);
-        if !home.is_empty() && text.len() >= home.len() {
+        if !home.is_empty() && text.is_char_boundary(home.len()) {
             let (head, tail) = text.split_at(home.len());
-            if text.is_char_boundary(home.len())
-                && head.eq_ignore_ascii_case(home)
-                && (tail.is_empty() || tail.starts_with(['/', '\\']))
+            if head.eq_ignore_ascii_case(home) && (tail.is_empty() || tail.starts_with(['/', '\\']))
             {
                 return format!("~{tail}");
             }
@@ -241,6 +242,9 @@ pub fn fetch_with(
     let mut unusable: Option<Reading> = None;
     let mut errors: Vec<FetchError> = Vec::new();
     for &kind in account.source.order() {
+        if ctx.children.cancelled() {
+            return Err(FetchError::unknown("stopped"));
+        }
         match (collector.get(kind))(account, ctx) {
             Ok(reading) if reading.is_usable() => return Ok(reading),
             Ok(reading) => {
@@ -434,6 +438,13 @@ mod tests {
             c.display_path(Path::new(r"D:\tools\codex.exe")),
             r"D:\tools\codex.exe"
         );
+    }
+
+    #[test]
+    fn display_path_handles_unrelated_unicode_folders() {
+        let ctx = Ctx::new(0, "d", "home", |_| None);
+        let path = Path::new("한글");
+        assert_eq!(ctx.display_path(path), "한글");
     }
 
     #[test]
