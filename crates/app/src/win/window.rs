@@ -398,6 +398,7 @@ pub(super) fn register_class(name: &str) -> windows::core::Result<()> {
             cbSize: std::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(window_proc),
             hInstance: instance.into(),
+            hIcon: crate::gfx::Icon::application().unwrap_or_default(),
             hCursor: LoadCursorW(None, IDC_ARROW).unwrap_or_default(),
             lpszClassName: PCWSTR(class_name.as_ptr()),
             ..Default::default()

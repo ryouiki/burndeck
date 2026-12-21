@@ -1,8 +1,11 @@
-//! A [`Surface`] as an icon (the notification-area icon is drawn at run
-//! time).
+//! The embedded app icon and the live notification-area icon.
 
-use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, SelectObject};
-use windows::Win32::UI::WindowsAndMessaging::{CreateIconIndirect, DestroyIcon, HICON, ICONINFO};
+use windows::core::PCWSTR;
+use windows::Win32::Graphics::Gdi::{CreateBitmap, DeleteObject, GdiFlush, SelectObject};
+use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreateIconIndirect, DestroyIcon, DrawIconEx, LoadIconW, DI_NORMAL, HICON, ICONINFO,
+};
 
 use super::{GfxError, Result, Surface};
 
@@ -11,6 +14,12 @@ use super::{GfxError, Result, Surface};
 pub struct Icon(HICON);
 
 impl Icon {
+    /// Shared for the lifetime of the module. Do not call DestroyIcon on it.
+    pub(crate) fn application() -> windows::core::Result<HICON> {
+        // SAFETY: MAKEINTRESOURCEW(1) is the icon group linked by build.rs.
+        unsafe { LoadIconW(GetModuleHandleW(None)?, PCWSTR(1 as *const u16)) }
+    }
+
     /// The handle, valid while this value lives.
     pub fn handle(&self) -> HICON {
         self.0
@@ -27,6 +36,29 @@ impl Drop for Icon {
 }
 
 impl Surface {
+    /// Draw the app icon when no account has a recommendation yet.
+    pub(crate) fn draw_app_icon(&mut self) -> Result<()> {
+        let icon = Icon::application()?;
+        self.pixels_mut().fill(0);
+        // SAFETY: the surface owns the selected bitmap and the shared icon
+        // stays valid until the module is unloaded.
+        unsafe {
+            DrawIconEx(
+                self.dc,
+                0,
+                0,
+                icon,
+                self.width as i32,
+                self.height as i32,
+                0,
+                None,
+                DI_NORMAL,
+            )?;
+            let _ = GdiFlush();
+        }
+        Ok(())
+    }
+
     /// An icon with this surface's pixels (32-bit colour with alpha). The
     /// icon holds its own copy, so the surface can be dropped afterwards.
     pub fn to_icon(&self) -> Result<Icon> {

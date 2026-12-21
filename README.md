@@ -1,4 +1,4 @@
-# burndeck
+# <img src="crates/app/assets/burndeck.png" width="36" alt=""> Burndeck
 
 Windows 10/11 화면 가장자리에 AI 구독 계정별 사용량을 보여 주는 레일입니다. 리셋 전에 남을 한도와 남은 시간을 기준으로 다음에 쓸 계정을 추천합니다. 5시간 한도를 거의 다 썼거나 장기 한도를 소진한 계정은 건너뜁니다. 리셋 시각이 없는 미사용 계정은 리셋 시각을 아는 추천 후보 뒤에 둡니다.
 
@@ -23,10 +23,16 @@ Windows 10/11 화면 가장자리에 AI 구독 계정별 사용량을 보여 주
 
 ## 1. 실행 파일 준비
 
-비공개 저장소에 접근할 수 있는 GitHub CLI로 최신 릴리스를 받습니다. 릴리스 빌드가 아직 없으면 아래 소스 빌드를 사용하세요.
+[최신 릴리스](https://github.com/ryouiki/burndeck/releases/latest)에서 [burndeck.exe](https://github.com/ryouiki/burndeck/releases/latest/download/burndeck.exe)를 다운로드하세요. 별도 설치가 필요 없습니다. GitHub CLI를 사용할 때는 다음 명령으로 받습니다.
 
 ```powershell
 gh release download --repo ryouiki/burndeck --pattern burndeck.exe
+```
+
+v0.2.3부터 릴리스에 `burndeck.exe.sha256`도 첨부합니다. 아래 명령으로 확인한 SHA-256 값이 릴리스의 값과 일치하는지 비교하세요. 해시는 파일의 일치 여부를 확인하는 용도입니다. 현재 실행 파일에는 공인 코드 서명이 없습니다. 보안 제품이 위협을 탐지하면 실행을 중단하고 버전과 탐지 이름을 확인하세요.
+
+```powershell
+Get-FileHash -Algorithm SHA256 .\burndeck.exe
 ```
 
 소스 빌드에는 Git, GitHub CLI와 rustup이 필요합니다. 자체 포함 GNU 툴체인과 `windows` 0.58을 사용하므로 별도 C 컴파일러가 필요 없습니다.

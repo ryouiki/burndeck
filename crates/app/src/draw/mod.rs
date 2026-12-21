@@ -212,6 +212,11 @@ pub(crate) fn error_rail(
 pub fn tray_surface(gfx: &Gfx, mark: &TrayMark, size: u32) -> Result<Surface> {
     let size = size.clamp(8, 256);
     let mut surface = Surface::new(gfx, size, size)?;
+    // Keep the provider logo and pace indicator whenever there is live data.
+    // Hosts without the executable resource still get the idle dash.
+    if mark.next.is_none() && !mark.behind && surface.draw_app_icon().is_ok() {
+        return Ok(surface);
+    }
     surface.draw(gfx, |canvas| tray::paint(canvas, mark, size as f32))?;
     Ok(surface)
 }

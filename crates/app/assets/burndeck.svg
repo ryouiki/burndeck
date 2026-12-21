@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="256" height="256">
+  <title>Burndeck</title>
+  <defs>
+    <linearGradient id="tile" x2="0.35" y2="1">
+      <stop stop-color="#343541"/>
+      <stop offset="1" stop-color="#14141b"/>
+    </linearGradient>
+    <linearGradient id="rim" x2=".3" y2="1">
+      <stop stop-color="#555664"/>
+      <stop offset="1" stop-color="#101018"/>
+    </linearGradient>
+    <linearGradient id="meter" x1="21" y1="31" x2="83" y2="115" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff2af"/>
+      <stop offset=".53" stop-color="#ffbf31"/>
+      <stop offset="1" stop-color="#ff7526"/>
+    </linearGradient>
+    <linearGradient id="flame" x1="58" y1="15" x2="69" y2="94" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ffed81"/>
+      <stop offset=".44" stop-color="#ffb51a"/>
+      <stop offset="1" stop-color="#ff5828"/>
+    </linearGradient>
+    <linearGradient id="heart" x2="0" y2="1">
+      <stop stop-color="#fffbd6"/>
+      <stop offset="1" stop-color="#ffdc5d"/>
+    </linearGradient>
+  </defs>
+  <rect x="2" y="2" width="124" height="124" rx="29" fill="url(#tile)" stroke="url(#rim)" stroke-width="2"/>
+  <g fill="none" stroke-width="10" stroke-linecap="round">
+    <path stroke="#626372" d="M96.53 31.47 A46 46 0 0 1 109.3 56.01"/>
+    <path stroke="url(#meter)" d="M31.47 31.47 A46 46 0 1 0 109.3 71.99"/>
+  </g>
+  <path fill="url(#flame)" d="M60 15 C82 29 82 44 78 54 Q84 52 87 45 C100 65 93 91 66 94 C48 96 34 84 34 68 Q34 52 49 40 Q47 51 53 55 C62 43 66 33 60 15 Z"/>
+  <path fill="url(#heart)" d="M64 94 C48 92 46 78 57 68 Q64 61 65 53 C68 64 80 70 78 81 Q77 92 64 94 Z"/>
+</svg>
